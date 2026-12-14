@@ -311,6 +311,11 @@ CREATE TABLE IF NOT EXISTS castle_war_state (
     revision BIGINT NOT NULL CHECK(revision>0),
     document TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS triangular_battle_state (
+    id BIGINT PRIMARY KEY CHECK(id=1),
+    revision BIGINT NOT NULL CHECK(revision>0),
+    document TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS honor_awards (
   character_id BIGINT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
   source TEXT NOT NULL,
@@ -743,10 +748,20 @@ ON CONFLICT DO NOTHING
     }
 
     bool PostgresStore::load_castle_war(platform::Json& state) {
+        return load_battlefield_state("SELECT revision,document FROM castle_war_state WHERE id=1",
+                                      state);
+    }
+
+    bool PostgresStore::load_triangular_battle(platform::Json& state) {
+        return load_battlefield_state(
+            "SELECT revision,document FROM triangular_battle_state WHERE id=1", state);
+    }
+
+    bool PostgresStore::load_battlefield_state(const char* statement, platform::Json& state) {
         if (!m_impl || !m_impl->db) {
             return false;
         }
-        auto query = m_impl->prepare("SELECT revision,document FROM castle_war_state WHERE id=1");
+        auto query = m_impl->prepare(statement);
         const int result = step(query);
         platform::Json loaded;
         if (result == kDone) {
@@ -773,6 +788,33 @@ ON CONFLICT DO NOTHING
     bool PostgresStore::commit_castle_war(std::uint64_t expected_revision,
                                           const platform::Json& state,
                                           const std::vector<HonorGrant>& awards) {
+        return commit_battlefield_state(
+            expected_revision == 0
+                ? "INSERT INTO castle_war_state(id,revision,document) VALUES(1,?,?) "
+                  "ON CONFLICT(id) DO NOTHING"
+                : "UPDATE castle_war_state SET revision=?,document=? WHERE id=1 AND revision=?",
+            expected_revision,
+            state,
+            awards);
+    }
+
+    bool PostgresStore::commit_triangular_battle(std::uint64_t expected_revision,
+                                                 const platform::Json& state,
+                                                 const std::vector<HonorGrant>& awards) {
+        return commit_battlefield_state(
+            expected_revision == 0
+                ? "INSERT INTO triangular_battle_state(id,revision,document) VALUES(1,?,?) "
+                  "ON CONFLICT(id) DO NOTHING"
+                : "UPDATE triangular_battle_state SET revision=?,document=? WHERE id=1 AND revision=?",
+            expected_revision,
+            state,
+            awards);
+    }
+
+    bool PostgresStore::commit_battlefield_state(const char* statement,
+                                                 std::uint64_t expected_revision,
+                                                 const platform::Json& state,
+                                                 const std::vector<HonorGrant>& awards) {
         if (!m_impl || !m_impl->db || !state.is_object() ||
             expected_revision >= kCastleWarRevisionLimit - 1) {
             return false;
@@ -782,11 +824,7 @@ ON CONFLICT DO NOTHING
         if (!value.is_number() || value.number() != static_cast<double>(revision)) {
             return false;
         }
-        auto command = m_impl->prepare(
-            expected_revision == 0
-                ? "INSERT INTO castle_war_state(id,revision,document) VALUES(1,?,?) "
-                  "ON CONFLICT(id) DO NOTHING"
-                : "UPDATE castle_war_state SET revision=?,document=? WHERE id=1 AND revision=?");
+        auto command = m_impl->prepare(statement);
         const auto document = platform::Json::stringify(state, 0);
         if (bind_int64(command, 1, revision) != kOk ||
             bind_text(command, 2, document.c_str(), -1, 0) != kOk ||

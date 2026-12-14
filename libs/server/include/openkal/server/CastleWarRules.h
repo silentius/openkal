@@ -95,6 +95,8 @@ namespace openkal::server {
         int master_npc_index = 0;
         int camp_npc_index = 0;
         int manager_npc_index = 0;
+        /** Public monuments that report the castle owner and offer siege entry. */
+        std::vector<int> cenotaph_npc_indices;
         CastleWarPosition attack_camp;
         CastleWarPosition defense_camp;
         CastleWarPosition east_gate;

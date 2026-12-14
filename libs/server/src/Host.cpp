@@ -304,6 +304,7 @@ namespace openkal::server {
 
         thread_local GuildService* g_guilds = nullptr;
         thread_local CastleWarService* g_castle_war = nullptr;
+        thread_local TriangularBattle* g_triangular_battle = nullptr;
         thread_local const GameWorld* g_pvp_world = nullptr;
         thread_local const ServerConfig* g_pvp_config = nullptr;
         constexpr int kAssassinVictimExpPercent = 5;
@@ -316,6 +317,10 @@ namespace openkal::server {
         constexpr int kCastleMasterDialog = 990331;
         constexpr int kCastleCampDialog = 990332;
         constexpr int kCastleManagerDialog = 990333;
+        constexpr int kCastleCenotaphDialog = 990334;
+        constexpr std::uint16_t kTriangularBattleQuest = 64991;
+        constexpr int kTriangularManagerDialog = 990350;
+        constexpr int kTriangularAltarDialog = 990351;
         constexpr int kRushWindowMs = 1750;
         constexpr int kMinSkillRepeatMs = 200;
         constexpr int kPveRangeTolerance = 96;
@@ -347,6 +352,7 @@ namespace openkal::server {
             bool test_managed = false;
             bool test_refresh_pending = false;
             std::unordered_set<std::uint32_t> known_players;
+            std::unordered_set<std::uint32_t> anonymous_players;
             std::int64_t connected_at = 0;
             /** Monotonic account login anchor; kept across character selection. */
             std::uint64_t account_login_ms = 0;
@@ -356,6 +362,18 @@ namespace openkal::server {
             std::unordered_map<std::uint32_t, std::vector<std::uint8_t>> guild_displays;
             std::array<int, 3> guild_bonuses{};
             CastleWarSide castle_side = CastleWarSide::None;
+            TriangularTeam triangular_team = TriangularTeam::None;
+            TriangularPosition triangular_return{};
+            std::uint64_t triangular_transfer_deadline = 0;
+            bool triangular_returning = false;
+            bool triangular_respawning = false;
+            std::uint64_t triangular_blessing_until_ms = 0;
+            /** Applied temporary maximum HP, omitted from character saves. */
+            std::int32_t triangular_blessing_hp_bonus = 0;
+            std::unordered_set<std::uint32_t> triangular_drops;
+            TriangularBuff triangular_buff = TriangularBuff::Speed;
+            std::int64_t triangular_buff_until = 0;
+            std::int64_t triangular_heal_at = 0;
             std::uint32_t duel_peer = 0;
             std::uint32_t duel_inviter = 0;
             std::uint64_t duel_invitation_until = 0;
@@ -748,6 +766,33 @@ namespace openkal::server {
             return is_assassin(c) ? assassin_name : c.name;
         }
 
+        bool triangular_participant(const ClientSession& c) {
+            return c.triangular_team != TriangularTeam::None;
+        }
+
+        TriangularPosition triangular_position(const ClientSession& c) {
+            return {c.map, c.px, c.py, c.pz};
+        }
+
+        bool triangular_enemies(const ClientSession& a, const ClientSession& b) {
+            return triangular_participant(a) && triangular_participant(b) &&
+                   a.triangular_team != b.triangular_team;
+        }
+
+        bool battlefield_enemies(const ClientSession& a, const ClientSession& b) {
+            return triangular_enemies(a, b) ||
+                   (a.castle_side != CastleWarSide::None && b.castle_side != CastleWarSide::None &&
+                    a.castle_side != b.castle_side);
+        }
+
+        std::string battlefield_player_name(const ClientSession& subject,
+                                            const ClientSession& viewer) {
+            if (battlefield_enemies(subject, viewer)) {
+                return "Opponent " + std::to_string(subject.player_id);
+            }
+            return public_player_name(subject);
+        }
+
         /** @return Number of bag slots currently usable by this session. */
         [[nodiscard]] int unlocked_bag_slot_count(const ClientSession& c) {
             const int registers = ClientSession::kBaseRegisters +
@@ -1104,6 +1149,16 @@ namespace openkal::server {
 
         [[nodiscard]] std::int64_t unix_now_sec();
 
+        bool triangular_effect(const ClientSession& c, TriangularBuff type) {
+            return c.triangular_buff == type && c.triangular_buff_until > unix_now_sec();
+        }
+
+        std::int32_t triangular_damage_limit(const ClientSession& c, std::int32_t damage) {
+            return triangular_effect(c, TriangularBuff::Survive)
+                       ? std::min(damage, std::max(0, c.cur_hp - 1))
+                       : damage;
+        }
+
         void begin_session_teleport(
             ClientSession& c, int map, int x, int y, int z, bool castle_transfer = false) {
             if (is_assassin(c)) {
@@ -1111,6 +1166,8 @@ namespace openkal::server {
             }
             if (!castle_transfer &&
                 (c.castle_side != CastleWarSide::None || c.castle_return_pending ||
+                 triangular_participant(c) || c.triangular_returning ||
+                 (g_triangular_battle && g_triangular_battle->rules().contains({map, x, y, z})) ||
                  (g_castle_war && g_castle_war->rules().contains(map, x, y) &&
                   g_castle_war->phase(unix_now_sec()) == CastleWarPhase::Battle))) {
                 return;
@@ -1148,12 +1205,21 @@ namespace openkal::server {
                 rec.map_y = c.castle_return.y;
                 rec.map_z = c.castle_return.z;
             }
+            if (triangular_participant(c) || c.triangular_returning) {
+                rec.map = c.triangular_return.map;
+                rec.map_x = c.triangular_return.x;
+                rec.map_y = c.triangular_return.y;
+                rec.map_z = c.triangular_return.z;
+            }
             rec.revival_point = c.revival_point;
             rec.pvp_death_exp_percent = c.pvp_death_exp_percent;
             rec.level = c.level;
             rec.exp = c.exp;
-            rec.hp = c.duel_recovery_at_ms != 0 ? c.max_hp : c.cur_hp;
-            rec.max_hp = c.max_hp;
+            rec.hp =
+                c.duel_recovery_at_ms != 0 || triangular_participant(c) || c.triangular_returning
+                    ? c.max_hp - c.triangular_blessing_hp_bonus
+                    : c.cur_hp;
+            rec.max_hp = c.max_hp - c.triangular_blessing_hp_bonus;
             rec.mp = c.cur_mp;
             rec.max_mp = c.max_mp;
             rec.pu_point = c.pu_point;
@@ -1354,6 +1420,13 @@ namespace openkal::server {
         }
 
         bool pvp_allows_attack(const ClientSession& source, const ClientSession* target) {
+            if (triangular_participant(source) || source.triangular_returning ||
+                (target && (triangular_participant(*target) || target->triangular_returning))) {
+                return g_triangular_battle && target && triangular_enemies(source, *target) &&
+                       source.map == target->map && source.cur_hp > 0 && target->cur_hp > 0 &&
+                       !source.tele_pending && !target->tele_pending &&
+                       g_triangular_battle->phase(unix_now_sec()) == TriangularPhase::Battle;
+            }
             if (source.castle_side != CastleWarSide::None ||
                 (target && target->castle_side != CastleWarSide::None)) {
                 return g_castle_war && target && !source.tele_pending && !target->tele_pending &&
@@ -1378,6 +1451,11 @@ namespace openkal::server {
         }
 
         bool pvp_allows_support(const ClientSession& source, const ClientSession* target) {
+            if (triangular_participant(source) || (target && triangular_participant(*target))) {
+                return target && triangular_participant(source) &&
+                       source.triangular_team == target->triangular_team && !source.tele_pending &&
+                       !target->tele_pending && source.map == target->map;
+            }
             if (source.castle_side != CastleWarSide::None ||
                 (target && target->castle_side != CastleWarSide::None)) {
                 return target && source.castle_side != CastleWarSide::None &&
@@ -1398,6 +1476,9 @@ namespace openkal::server {
         std::int32_t castle_pvp_damage(const ClientSession& source,
                                        const ClientSession* target,
                                        std::int32_t damage) {
+            if (target) {
+                damage = triangular_damage_limit(*target, damage);
+            }
             if (damage <= 0 || !target || !castle_opponents(source, *target)) {
                 return damage;
             }
@@ -1415,6 +1496,18 @@ namespace openkal::server {
                             bool skill,
                             bool score_death = true) {
             if (!target) {
+                return;
+            }
+            if (g_triangular_battle && triangular_enemies(source, *target)) {
+                const auto now = unix_now_sec();
+                if (skill) {
+                    g_triangular_battle->activity(source.character_id, 1, true, now);
+                }
+                if (score_death && target->cur_hp <= 0) {
+                    g_triangular_battle->drop(
+                        target->character_id, triangular_position(*target), now);
+                    g_triangular_battle->activity(source.character_id, 5, false, now);
+                }
                 return;
             }
             if (!castle_opponents(source, *target)) {
@@ -1443,6 +1536,11 @@ namespace openkal::server {
         }
 
         void castle_score_support(const ClientSession& source, const ClientSession* target) {
+            if (g_triangular_battle && target && &source != target &&
+                triangular_participant(source) &&
+                source.triangular_team == target->triangular_team) {
+                g_triangular_battle->activity(source.character_id, 1, true, unix_now_sec());
+            }
             if (g_castle_war && target && &source != target &&
                 source.castle_side != CastleWarSide::None) {
                 (void) g_castle_war->record_activity(
@@ -2251,6 +2349,7 @@ namespace openkal::server {
             int attack_range = 16;
             int attack_speed_ms = 700;
             std::int32_t max_hp = 0;
+            std::int32_t triangular_blessing_hp_bonus = 0;
             std::int32_t max_mp = 0;
             std::int32_t cur_hp = 0;
             std::int32_t cur_mp = 0;
@@ -2274,6 +2373,9 @@ namespace openkal::server {
         [[nodiscard]] CombatResult calculate_combat(const CombatInputs& input) {
             const auto& c = input.session;
             const auto& world = input.world;
+            const auto* blessing = c.triangular_blessing_until_ms && g_triangular_battle
+                                       ? &g_triangular_battle->rules().respawn_blessing
+                                       : nullptr;
             CombatResult result;
             result.cur_hp = c.cur_hp;
             result.cur_mp = c.cur_mp;
@@ -3108,7 +3210,7 @@ namespace openkal::server {
             result.max_mp =
                 std::max(1, (result.max_mp + talents.mana) * (100 + talents.mana_percent) / 100);
             // Cap current to max (level-up / buff loss); do not revive from 0.
-            if (result.cur_hp > result.max_hp) {
+            if (!blessing && result.cur_hp > result.max_hp) {
                 result.cur_hp = result.max_hp;
             }
             if (result.cur_hp < 0) {
@@ -3179,11 +3281,28 @@ namespace openkal::server {
             result.dodge = std::max(0, result.dodge + talents.evasion);
             result.max_hp =
                 combat::clamp_nonneg_i32(static_cast<std::int64_t>(result.max_hp) + guild_bonus[1]);
-            result.cur_hp = std::min(result.cur_hp, result.max_hp);
             result.defense = combat::clamp_nonneg_i32(static_cast<std::int64_t>(result.defense) +
                                                       guild_bonus[2]);
             result.defense_range = combat::clamp_nonneg_i32(
                 static_cast<std::int64_t>(result.defense_range) + guild_bonus[2]);
+            if (blessing) {
+                const auto add_bonus = [](std::int32_t& stat, int bonus) {
+                    stat = static_cast<std::int32_t>(
+                        std::min<std::int64_t>(std::numeric_limits<std::int32_t>::max(),
+                                               static_cast<std::int64_t>(stat) + bonus));
+                };
+                const auto base_max_hp = result.max_hp;
+                add_bonus(result.max_hp, blessing->max_hp_bonus);
+                result.triangular_blessing_hp_bonus = result.max_hp - base_max_hp;
+                add_bonus(result.defense, blessing->defense_bonus);
+                add_bonus(result.defense_range, blessing->defense_bonus);
+                add_bonus(result.res_fire, blessing->resistance_bonus);
+                add_bonus(result.res_ice, blessing->resistance_bonus);
+                add_bonus(result.res_lightning, blessing->resistance_bonus);
+                add_bonus(result.res_curse, blessing->resistance_bonus);
+                add_bonus(result.res_palsy, blessing->resistance_bonus);
+            }
+            result.cur_hp = std::min(result.cur_hp, result.max_hp);
             result.gstate = protocol::pack_bof_gstate(
                 result.gstate, bof_bonus.completeness(), bof_bonus.fx_level());
 
@@ -3233,6 +3352,7 @@ namespace openkal::server {
             c.attack_range = result.attack_range;
             c.attack_speed_ms = result.attack_speed_ms;
             c.max_hp = result.max_hp;
+            c.triangular_blessing_hp_bonus = result.triangular_blessing_hp_bonus;
             c.max_mp = result.max_mp;
             c.cur_hp = result.cur_hp;
             c.cur_mp = result.cur_mp;
@@ -3531,6 +3651,9 @@ namespace openkal::server {
                            300);
             // Match the speed modifiers the client applies to local movement.
             int percent = property_speed + c.skill_buffs.haste_mspeed_percent();
+            if (triangular_effect(c, TriangularBuff::Speed)) {
+                percent += 120;
+            }
             if (c.skill_buffs.find(SkillBuffId::ArcherEscape)) {
                 percent += protocol::kArcherEscapeMoveSpeedPercent;
             }
@@ -4396,6 +4519,9 @@ namespace openkal::server {
                 if (const auto* riding = registered_ride_def(c, *c.collection_world)) {
                     move_speed = riding->movement_speed_percent;
                 }
+            }
+            if (triangular_effect(c, TriangularBuff::Speed)) {
+                move_speed += 120;
             }
             c.sock->enqueue(protocol::Property::frame_update_mproperty(
                 c.player_id,
@@ -5338,6 +5464,18 @@ namespace openkal::server {
             a.dodge = stats.dodge;
             a.defense = stats.defense + c.skill_buffs.stone_defense();
             a.defense_range = stats.defense_range;
+            if (triangular_effect(c, TriangularBuff::Attack)) {
+                a.min_attack = combat::clamp_nonneg_i32(2LL * a.min_attack);
+                a.max_attack = combat::clamp_nonneg_i32(2LL * a.max_attack);
+                a.min_magic = combat::clamp_nonneg_i32(2LL * a.min_magic);
+                a.max_magic = combat::clamp_nonneg_i32(2LL * a.max_magic);
+            } else if (triangular_effect(c, TriangularBuff::Defense)) {
+                a.defense = combat::clamp_nonneg_i32(2LL * a.defense);
+                a.defense_range = combat::clamp_nonneg_i32(2LL * a.defense_range);
+            } else if (triangular_effect(c, TriangularBuff::Precision)) {
+                a.hit = combat::clamp_nonneg_i32(2LL * a.hit);
+                a.dodge = combat::clamp_nonneg_i32(2LL * a.dodge);
+            }
             a.absorb = stats.absorb + c.skill_buffs.stone_absorb();
             a.fatal_rate = stats.fatal_rate;
             a.fatal_pt = stats.fatal_pt;
@@ -5345,6 +5483,12 @@ namespace openkal::server {
             a.explosive_damage_percent = stats.collection_bonus.ability[17];
             a.talent_explosive_damage_percent =
                 protocol::talent_bonuses(c.talent_mask).explosive_percent;
+            if (g_triangular_battle) {
+                const auto reward = g_triangular_battle->reward(c.character_id);
+                if (reward.expires_at > unix_now_sec()) {
+                    a.explosive_chance_bonus = reward.explosive_percent;
+                }
+            }
             a.perfect_evasion_base = stats.perfect_evasion_base;
             a.perfect_evasion_advanced = stats.perfect_evasion_advanced;
             a.block_percent = stats.block_percent;
@@ -6278,6 +6422,10 @@ namespace openkal::server {
                 }
                 if (!destination || destination->map != 0 || c.cur_hp <= 0 || c.tele_pending ||
                     c.castle_side != CastleWarSide::None || c.castle_return_pending ||
+                    triangular_participant(c) || c.triangular_returning ||
+                    (g_triangular_battle &&
+                     g_triangular_battle->rules().contains(
+                         {destination->map, destination->x, destination->y, 0})) ||
                     (g_castle_war &&
                      g_castle_war->rules().contains(
                          destination->map, destination->x, destination->y) &&
@@ -6307,8 +6455,8 @@ namespace openkal::server {
             const bool is_refresh = def->refresh_hp > 0 || def->refresh_mp > 0;
             const bool is_buff = def->buff_type >= 0 && def->buff_remain > 0;
             const bool is_revival = def->revival_extra_cut >= 0;
-            if (is_revival && (c.castle_side != CastleWarSide::None || is_assassin(c) ||
-                               c.duel_recovery_at_ms != 0)) {
+            if (is_revival && (c.castle_side != CastleWarSide::None || triangular_participant(c) ||
+                               is_assassin(c) || c.duel_recovery_at_ms != 0)) {
                 return false;
             }
             if (!is_refresh && !is_buff && !is_revival) {
@@ -8861,6 +9009,7 @@ namespace openkal::server {
             return c.phase == SessionPhase::Playing && c.sock && c.sock->alive() && c.cur_hp > 0 &&
                    !c.tele_pending && !c.flying && !c.godmode && !c.trade_token &&
                    !is_assassin(c) && c.duel_peer == 0 && c.castle_side == CastleWarSide::None &&
+                   !triangular_participant(c) && !c.triangular_returning &&
                    !c.castle_return_pending;
         }
 
@@ -9164,7 +9313,7 @@ namespace openkal::server {
                         const std::int32_t final_damage = combat::final_magic_damage(
                             ascension_caster_level, target_combatant.level, resisted_damage);
                         const std::int32_t dealt = combat::incoming_player_damage(
-                            final_damage,
+                            triangular_damage_limit(target, final_damage),
                             target.godmode,
                             target.skill_buffs.perfect_defense_self_percent());
                         target.cur_hp = combat::clamp_nonneg_i32(
@@ -9523,7 +9672,7 @@ namespace openkal::server {
                         const std::int32_t final_skill_damage = combat::final_magic_damage(
                             skill_caster_level, target_combatant.level, resisted_skill_damage);
                         const std::int32_t dealt = combat::incoming_player_damage(
-                            final_skill_damage,
+                            triangular_damage_limit(target, final_skill_damage),
                             target.godmode,
                             target.skill_buffs.perfect_defense_self_percent());
                         target.cur_hp = combat::clamp_nonneg_i32(
@@ -11002,6 +11151,7 @@ namespace openkal::server {
                             dealt,
                             victim->godmode,
                             victim->skill_buffs.perfect_defense_self_percent());
+                        dealt = triangular_damage_limit(*victim, dealt);
                         if (victim->clazz == combat::kPcThief && dealt > 0) {
                             const int reduction = protocol::thief_acrobatic_reduction_percent(
                                 learned_skill_level(*victim, 25),
@@ -11228,6 +11378,7 @@ namespace openkal::server {
             }
         }
         m_castle_war.reset();
+        m_triangular_battle.reset();
         m_guilds.reset();
         if (m_config.multiplayer && !m_config.guild_rules_path.empty()) {
             GuildRules rules;
@@ -11268,6 +11419,22 @@ namespace openkal::server {
                     log::error("Castle War: could not restore event state.");
                     return false;
                 }
+            }
+        }
+        if (m_config.multiplayer && !m_config.triangular_battle_path.empty()) {
+            TriangularRules rules;
+            std::string error;
+            if (!rules.load(m_config.triangular_battle_path, error)) {
+                log::error("Triangular Battle: " + error);
+                return false;
+            }
+            if (rules.enabled) {
+                if (m_config.store != StoreBackend::Postgres) {
+                    log::error("Triangular Battle requires PostgreSQL.");
+                    return false;
+                }
+                m_triangular_battle = std::make_unique<TriangularBattle>(
+                    std::move(rules), *m_store, std::random_device{}());
             }
         }
         m_clock_schedule = ClockSchedule{};
@@ -11569,6 +11736,12 @@ namespace openkal::server {
                         return false;
                     }
                 }
+                for (const auto index : rules.cenotaph_npc_indices) {
+                    if (!m_npcs.spawn_by_index(m_next_entity_id, index)) {
+                        log::error("Castle War: a cenotaph NPC definition is missing.");
+                        return false;
+                    }
+                }
                 for (const auto& position : {rules.attack_camp,
                                              rules.defense_camp,
                                              rules.east_gate,
@@ -11577,6 +11750,49 @@ namespace openkal::server {
                     if (!m_world.ensure_cell_for_pixel(position.x, position.y) ||
                         !m_world.walkable_pixel(position.x, position.y)) {
                         log::error("Castle War: a camp, gate, or exit has no walkable map tile.");
+                        return false;
+                    }
+                }
+            }
+            if (m_triangular_battle) {
+                const auto& rules = m_triangular_battle->rules();
+                if (m_castle_war) {
+                    const auto& castle = m_castle_war->rules();
+                    const auto& a = rules.bounds;
+                    const auto& b = castle.bounds;
+                    if (rules.camps.front().map == castle.attack_camp.map && a[0] <= b[2] &&
+                        b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]) {
+                        log::error("Triangular Battle and Castle War require separate arenas.");
+                        return false;
+                    }
+                }
+                if (!m_world.item_defs().count(rules.dropped_essence_item) ||
+                    !m_npcs.spawn_by_index(m_next_entity_id, rules.manager_index)) {
+                    log::error("Triangular Battle: missing manager or essence item.");
+                    return false;
+                }
+                for (const int index : rules.altar_indices) {
+                    if (!m_npcs.spawn_by_index(m_next_entity_id, index)) {
+                        log::error("Triangular Battle: missing altar NPC.");
+                        return false;
+                    }
+                }
+                for (const auto& npc : m_npcs.npcs()) {
+                    const bool altar = std::find(rules.altar_indices.begin(),
+                                                 rules.altar_indices.end(),
+                                                 npc.index) != rules.altar_indices.end();
+                    if ((altar && !rules.contains({npc.map, npc.x, npc.y, npc.z})) ||
+                        (npc.index == rules.manager_index &&
+                         rules.contains({npc.map, npc.x, npc.y, npc.z}))) {
+                        log::error(
+                            "Triangular Battle: manager must be outside and altars inside the arena.");
+                        return false;
+                    }
+                }
+                for (const auto& camp : rules.camps) {
+                    if (!m_world.ensure_cell_for_pixel(camp.x, camp.y) ||
+                        !m_world.walkable_pixel(camp.x, camp.y)) {
+                        log::error("Triangular Battle: camp is not on walkable terrain.");
                         return false;
                     }
                 }
@@ -11629,6 +11845,11 @@ namespace openkal::server {
             m_management.close();
             return false;
         }
+        if (m_triangular_battle && !m_triangular_battle->restore(unix_now_sec())) {
+            log::error("Triangular Battle: could not restore event state.");
+            m_management.close();
+            return false;
+        }
         m_stop_requested = false;
         m_running = true;
         m_thread = std::thread([this] { thread_main(); });
@@ -11641,6 +11862,7 @@ namespace openkal::server {
             m_thread.join();
         }
         m_castle_war.reset();
+        m_triangular_battle.reset();
         m_guilds.reset();
         m_running = false;
         m_management.close();
@@ -11741,6 +11963,7 @@ namespace openkal::server {
 
         g_guilds = m_guilds.get();
         g_castle_war = m_castle_war.get();
+        g_triangular_battle = m_triangular_battle.get();
         g_pvp_world = &m_world;
         g_pvp_config = &m_config;
         std::vector<ClientSession> clients;
@@ -11807,6 +12030,11 @@ namespace openkal::server {
         std::vector<PlayerInterestPosition> player_interest_positions;
         std::vector<PlayerInterestPosition> previous_player_interest_positions;
         bool player_interest_dirty = false;
+        std::array<std::uint32_t, 3> triangular_drop_ids{};
+        TriangularPhase triangular_last_phase = TriangularPhase::Idle;
+        std::int64_t triangular_next_buff = 0;
+        TriangularBuff triangular_next_effect = TriangularBuff::Speed;
+        bool triangular_buff_announced = false;
         HarvestPlants harvest_plants;
         PartyService parties;
         std::uint32_t next_trade_token = 1;
@@ -11860,7 +12088,8 @@ namespace openkal::server {
         auto trade_ready = [&](const ClientSession& peer) {
             return peer.phase == SessionPhase::Playing && peer.sock && peer.sock->alive() &&
                    peer.cur_hp > 0 && peer.money >= 0 && peer.money <= 2000000000 &&
-                   !peer.tele_pending && !peer.flying && !peer.mounted && !peer.resting &&
+                   !peer.tele_pending && !triangular_participant(peer) &&
+                   !peer.triangular_returning && !peer.flying && !peer.mounted && !peer.resting &&
                    !peer.opening_chest_id && !peer.next_fishing_at_ms &&
                    !peer.cooking_complete_at_ms && !peer.pending_transform_stage &&
                    peer.preskill_started_ms.empty() &&
@@ -11964,8 +12193,8 @@ namespace openkal::server {
             auto* other = trade_peer(actor.trade_peer);
             if (!other || actor.trade_token != other->trade_token ||
                 other->trade_peer != actor.player_id || !trade_ready(actor) ||
-                !trade_ready(*other) || actor.character_id == other->character_id ||
-                actor.map != other->map ||
+                !trade_ready(*other) || battlefield_enemies(actor, *other) ||
+                actor.character_id == other->character_id || actor.map != other->map ||
                 !combat::in_attack_range(actor.px, actor.py, other->px, other->py, 300) ||
                 steady_ms_now() >= actor.trade_deadline) {
                 return false;
@@ -12001,7 +12230,8 @@ namespace openkal::server {
                 actor.next_trade_invite = now + 1500;
                 auto* other = trade_peer(request.target);
                 if (!other || other == &actor || other->trade_token || !trade_ready(actor) ||
-                    !trade_ready(*other) || actor.character_id <= 0 || other->character_id <= 0 ||
+                    battlefield_enemies(actor, *other) || !trade_ready(*other) ||
+                    actor.character_id <= 0 || other->character_id <= 0 ||
                     actor.character_id == other->character_id || actor.map != other->map ||
                     !combat::in_attack_range(actor.px, actor.py, other->px, other->py, 300) ||
                     !next_trade_token) {
@@ -12470,7 +12700,9 @@ namespace openkal::server {
         auto castle_party_conflict = [&](std::uint32_t player, std::uint32_t other) {
             const auto* a = find_playing_player(clients, player);
             const auto* b = find_playing_player(clients, other);
-            return a && b && castle_opponents(*a, *b);
+            return a && b &&
+                   (battlefield_enemies(*a, *b) ||
+                    triangular_participant(*a) != triangular_participant(*b));
         };
         auto castle_check_party = [&](ClientSession& c) {
             if (const auto* group = parties.group(c.player_id)) {
@@ -12483,11 +12715,357 @@ namespace openkal::server {
                 }
             }
         };
+        auto triangular_transfer = [&](ClientSession& c, TriangularPosition position) {
+            begin_session_teleport(c, position.map, position.x, position.y, position.z, true);
+            c.triangular_transfer_deadline = steady_ms_now() + 15000;
+            player_interest_dirty = true;
+        };
+        auto triangular_enter = [&](ClientSession& c, std::int64_t now) -> std::string {
+            const auto phase = m_triangular_battle->phase(now);
+            const auto team = m_triangular_battle->team(c.character_id);
+            if ((phase != TriangularPhase::Admission && phase != TriangularPhase::Battle) ||
+                team == TriangularTeam::None) {
+                return "You do not have a place in this battlefield.";
+            }
+            if (triangular_participant(c) || c.triangular_returning || c.tele_pending ||
+                c.cur_hp <= 0 || c.trade_token || c.duel_peer || c.duel_recovery_at_ms ||
+                c.castle_side != CastleWarSide::None || c.castle_return_pending || is_assassin(c) ||
+                m_triangular_battle->rules().contains(triangular_position(c))) {
+                return "You cannot enter the battlefield in your current state.";
+            }
+            if (!persist_character(m_store.get(), c)) {
+                return "Could not save your return position.";
+            }
+            c.triangular_return = triangular_position(c);
+            c.triangular_team = team;
+            castle_check_party(c);
+            triangular_transfer(c,
+                                m_triangular_battle->rules().camps[static_cast<std::size_t>(team)]);
+            return {};
+        };
+        const auto clear_triangular_blessing = [&](ClientSession& c) {
+            if (c.triangular_blessing_until_ms) {
+                c.triangular_blessing_until_ms = 0;
+                recompute_combat(c, m_world);
+            }
+        };
+        auto triangular_exit = [&](ClientSession& c) {
+            c.triangular_team = TriangularTeam::None;
+            c.triangular_returning = true;
+            c.triangular_respawning = false;
+            c.triangular_buff_until = 0;
+            c.triangular_heal_at = 0;
+            clear_triangular_blessing(c);
+            c.cur_hp = c.max_hp;
+            c.cur_mp = c.max_mp;
+            c.sock->enqueue(protocol::frame_triangular_status({}));
+            send_progression_snapshot(c);
+            triangular_transfer(c, c.triangular_return);
+        };
+        const auto triangular_score_text = [&] {
+            const auto score = m_triangular_battle->score();
+            return "Human " + std::to_string(score[0]) + " | Demon " + std::to_string(score[1]) +
+                   " | Doggebi " + std::to_string(score[2]);
+        };
+        auto triangular_status = [&](ClientSession& c, std::int64_t now) {
+            if (!m_triangular_battle) {
+                send_system_chat(c, "Triangular Battle is unavailable on this server.");
+                return;
+            }
+            constexpr std::array<const char*, 6> phases{"Next registration",
+                                                        "Registration",
+                                                        "Team matching",
+                                                        "Admission",
+                                                        "Battle",
+                                                        "Results"};
+            const auto phase = m_triangular_battle->phase(now);
+            const auto round = m_triangular_battle->round();
+            const std::array<std::int64_t, 6> deadlines{round.registration,
+                                                        round.matching,
+                                                        round.admission,
+                                                        round.battle,
+                                                        round.end,
+                                                        round.reset};
+            const auto index = static_cast<std::size_t>(phase);
+            send_system_chat(c,
+                             std::string(phases[index]) + " (" +
+                                 std::to_string(std::max<std::int64_t>(0, deadlines[index] - now)) +
+                                 "s). " + triangular_score_text() + ".");
+        };
+        auto triangular_dialog_action = [&](ClientSession& c, unsigned action) {
+            if (!m_triangular_battle || c.cur_hp <= 0 || c.tele_pending) {
+                return;
+            }
+            const auto* npc = m_npcs.find(c.dialog_npc_id);
+            if (!npc || npc->map != c.map || !in_npc_talk_range(c.px, c.py, npc->x, npc->y)) {
+                return;
+            }
+            const auto now = unix_now_sec();
+            const auto& rules = m_triangular_battle->rules();
+            if (npc->index == rules.manager_index) {
+                if (action == 1) {
+                    const auto error =
+                        m_triangular_battle->register_player(c.character_id, c.level, now);
+                    send_system_chat(c,
+                                     error.empty() ? "Registered for Triangular Battle." : error);
+                } else if (action == 2) {
+                    const auto error = m_triangular_battle->phase(now) == TriangularPhase::Admission
+                                           ? triangular_enter(c, now)
+                                           : "The admission window is closed.";
+                    if (!error.empty()) {
+                        send_system_chat(c, error);
+                    }
+                } else if (action == 3) {
+                    triangular_status(c, now);
+                }
+                return;
+            }
+            const auto it =
+                std::find(rules.altar_indices.begin(), rules.altar_indices.end(), npc->index);
+            if (!triangular_participant(c) || it == rules.altar_indices.end()) {
+                return;
+            }
+            const auto altar = static_cast<TriangularTeam>(it - rules.altar_indices.begin());
+            if (action == 4) {
+                const bool taken = m_triangular_battle->take(c.character_id, altar, now);
+                send_system_chat(
+                    c, taken ? "Ancient Essence acquired." : "You cannot take an essence here.");
+            } else if (action == 5) {
+                const bool installed = m_triangular_battle->install(c.character_id, altar, now);
+                send_system_chat(c,
+                                 installed ? "Ancient Essence installed. " + triangular_score_text()
+                                           : "You cannot install an essence here.");
+            }
+        };
+        auto triangular_heal = [](ClientSession& c, int amount) {
+            if (c.cur_hp > 0) {
+                c.cur_hp += std::min(amount, c.max_hp - c.cur_hp);
+                send_cur_property(c, protocol::PropertyType::CurHp, c.cur_hp);
+            }
+        };
+        const auto triangular_tick = [&](std::int64_t now) {
+            if (!m_triangular_battle->advance(now)) {
+                return false;
+            }
+            const auto phase = m_triangular_battle->phase(now);
+            const auto& rules = m_triangular_battle->rules();
+            if (phase != triangular_last_phase) {
+                const char* notice = nullptr;
+                if (phase == TriangularPhase::Registration) {
+                    notice = "Triangular Battle registration is open.";
+                } else if (phase == TriangularPhase::Admission) {
+                    notice = "Triangular Battle admission is open.";
+                } else if (phase == TriangularPhase::Battle) {
+                    notice = "Triangular Battle has begun.";
+                    triangular_next_buff =
+                        m_triangular_battle->round().battle + rules.buff_interval_seconds;
+                    triangular_next_effect = static_cast<TriangularBuff>(combat::irand(0, 8));
+                    triangular_buff_announced = false;
+                }
+                for (auto& peer : clients) {
+                    if (peer.phase != SessionPhase::Playing || !peer.sock || !peer.sock->alive()) {
+                        continue;
+                    }
+                    if (notice) {
+                        send_system_chat(peer, notice);
+                    }
+                    if (phase == TriangularPhase::Battle && !triangular_participant(peer) &&
+                        m_triangular_battle->team(peer.character_id) != TriangularTeam::None) {
+                        (void) triangular_enter(peer, now);
+                    }
+                }
+                triangular_last_phase = phase;
+            }
+            std::vector<ClientSession*> present;
+            for (auto& peer : clients) {
+                if (peer.phase != SessionPhase::Playing || !peer.sock || !peer.sock->alive() ||
+                    !triangular_participant(peer)) {
+                    continue;
+                }
+                if (phase != TriangularPhase::Admission && phase != TriangularPhase::Battle) {
+                    const auto reward = m_triangular_battle->reward(peer.character_id);
+                    const auto scores = m_triangular_battle->score();
+                    const int top = *std::max_element(scores.begin(), scores.end());
+                    const std::string result =
+                        std::count(scores.begin(), scores.end(), top) > 1
+                            ? "Draw."
+                            : (scores[static_cast<std::size_t>(peer.triangular_team)] == top
+                                   ? "Your team won."
+                                   : "Your team lost.");
+                    send_system_chat(
+                        peer,
+                        "Triangular Battle ended. " + result + " " + triangular_score_text() +
+                            ". Honor +" +
+                            std::to_string(reward.expires_at > now ? reward.honor : 0) + ".");
+                    triangular_exit(peer);
+                    continue;
+                }
+                const bool arrived =
+                    !peer.tele_pending && rules.contains(triangular_position(peer));
+                m_triangular_battle->presence(peer.character_id, arrived, now);
+                if (arrived && peer.cur_hp <= 0) {
+                    m_triangular_battle->drop(peer.character_id, triangular_position(peer), now);
+                }
+                if (arrived && peer.cur_hp > 0 && phase == TriangularPhase::Battle) {
+                    present.push_back(&peer);
+                }
+                if (peer.triangular_buff_until > 0 && now >= peer.triangular_buff_until) {
+                    const bool speed = peer.triangular_buff == TriangularBuff::Speed;
+                    peer.triangular_buff_until = 0;
+                    if (speed) {
+                        send_progression_snapshot(peer);
+                    }
+                }
+                if (peer.triangular_heal_at > 0 && now >= peer.triangular_heal_at) {
+                    if (triangular_effect(peer, TriangularBuff::Regenerate)) {
+                        triangular_heal(peer, std::max(1, peer.max_hp / 10));
+                        peer.triangular_heal_at = now + 1;
+                    } else if (triangular_effect(peer, TriangularBuff::HealArea)) {
+                        triangular_heal(peer, peer.max_hp);
+                        peer.triangular_heal_at = now + 1;
+                    } else {
+                        peer.triangular_heal_at = 0;
+                    }
+                }
+            }
+            if (phase == TriangularPhase::Battle &&
+                triangular_next_buff < m_triangular_battle->round().end) {
+                constexpr std::array<const char*, 9> buffs{"Contracting Space",
+                                                           "Improving Attack",
+                                                           "Improving Defense",
+                                                           "Recovering HP",
+                                                           "Spontaneous Cure",
+                                                           "Recovery",
+                                                           "Unkillableness",
+                                                           "Precision",
+                                                           "Teleport"};
+                const auto effect = triangular_next_effect;
+                if (!triangular_buff_announced && now >= triangular_next_buff - 5) {
+                    for (auto* peer : present) {
+                        send_system_chat(*peer,
+                                         std::string(buffs[static_cast<std::size_t>(effect)]) +
+                                             " will be applied shortly.");
+                    }
+                    triangular_buff_announced = true;
+                }
+                if (now >= triangular_next_buff) {
+                    if (!present.empty()) {
+                        const auto* center = present[static_cast<std::size_t>(
+                            combat::irand(0, static_cast<int>(present.size()) - 1))];
+                        const auto destination =
+                            rules.camps[static_cast<std::size_t>(combat::irand(0, 2))];
+                        for (auto* peer : present) {
+                            const bool area = effect <= TriangularBuff::HealArea ||
+                                              effect == TriangularBuff::Teleport;
+                            if ((!area && peer != center) ||
+                                (area && !combat::in_attack_range(center->px,
+                                                                  center->py,
+                                                                  peer->px,
+                                                                  peer->py,
+                                                                  rules.buff_radius))) {
+                                continue;
+                            }
+                            if (effect == TriangularBuff::Heal) {
+                                triangular_heal(*peer, peer->max_hp);
+                            } else if (effect == TriangularBuff::Teleport) {
+                                triangular_transfer(*peer, destination);
+                            } else {
+                                const bool old_speed =
+                                    triangular_effect(*peer, TriangularBuff::Speed);
+                                peer->triangular_buff = effect;
+                                peer->triangular_buff_until =
+                                    now + (effect <= TriangularBuff::HealArea ? 30 : 20);
+                                peer->triangular_heal_at =
+                                    effect == TriangularBuff::HealArea ||
+                                            effect == TriangularBuff::Regenerate
+                                        ? now
+                                        : 0;
+                                if (old_speed || effect == TriangularBuff::Speed) {
+                                    send_progression_snapshot(*peer);
+                                }
+                            }
+                        }
+                    }
+                    triangular_next_buff += rules.buff_interval_seconds;
+                    if (triangular_next_buff <= now) {
+                        triangular_next_buff = now + rules.buff_interval_seconds;
+                    }
+                    triangular_next_effect = static_cast<TriangularBuff>(combat::irand(0, 8));
+                    triangular_buff_announced = false;
+                }
+            }
+            const auto& essences = m_triangular_battle->essences();
+            protocol::TriangularStatus status;
+            const auto deadline = phase == TriangularPhase::Battle
+                                      ? m_triangular_battle->round().end
+                                      : m_triangular_battle->round().battle;
+            status.seconds_left =
+                static_cast<std::uint32_t>(std::max<std::int64_t>(0, deadline - now));
+            const auto score = m_triangular_battle->score();
+            for (std::size_t i = 0; i < essences.size(); ++i) {
+                status.score[i] = static_cast<std::uint8_t>(score[i]);
+                if (essences[i].carrier) {
+                    const auto carrier =
+                        std::find_if(present.begin(), present.end(), [&](const auto* c) {
+                            return c->character_id == essences[i].carrier;
+                        });
+                    if (carrier != present.end()) {
+                        status.carriers[i] = {
+                            (*carrier)->player_id, (*carrier)->px, (*carrier)->py};
+                    }
+                }
+                auto& id = triangular_drop_ids[i];
+                if (!essences[i].dropped || phase != TriangularPhase::Battle) {
+                    id = 0;
+                } else if (!id) {
+                    id = allocate_item_iid(m_next_iid);
+                }
+            }
+            for (auto& peer : clients) {
+                if (peer.phase != SessionPhase::Playing || !peer.sock) {
+                    continue;
+                }
+                std::unordered_set<std::uint32_t> visible;
+                if (triangular_participant(peer) && !peer.tele_pending) {
+                    status.team =
+                        static_cast<std::uint8_t>(static_cast<int>(peer.triangular_team) + 1);
+                    peer.sock->enqueue(protocol::frame_triangular_status(status));
+                    for (std::size_t i = 0; i < essences.size(); ++i) {
+                        const auto id = triangular_drop_ids[i];
+                        if (!id) {
+                            continue;
+                        }
+                        const auto& p = *essences[i].dropped;
+                        if (!same_map_in_sight(peer.map, peer.px, peer.py, p.map, p.x, p.y)) {
+                            continue;
+                        }
+                        visible.insert(id);
+                        if (!peer.triangular_drops.count(id)) {
+                            GroundItem drop;
+                            drop.id = id;
+                            drop.item_index = rules.dropped_essence_item;
+                            drop.map = p.map;
+                            drop.x = p.x;
+                            drop.y = p.y;
+                            peer.sock->enqueue(frame_create_item(drop));
+                        }
+                    }
+                }
+                for (const auto id : peer.triangular_drops) {
+                    if (!visible.count(id)) {
+                        peer.sock->enqueue(frame_remove_item(id));
+                    }
+                }
+                peer.triangular_drops.swap(visible);
+            }
+            return true;
+        };
         const auto admit_castle_player = [&](ClientSession& player,
                                              std::int64_t now) -> std::string {
             if (player.cur_hp <= 0 || player.tele_pending || player.castle_return_pending ||
-                player.castle_side != CastleWarSide::None || player.trade_token ||
-                player.duel_peer != 0 || is_assassin(player)) {
+                player.castle_side != CastleWarSide::None || triangular_participant(player) ||
+                player.triangular_returning || player.trade_token || player.duel_peer != 0 ||
+                is_assassin(player)) {
                 return "The character must be alive and finish the current trade or transfer.";
             }
             const auto& rules = m_castle_war->rules();
@@ -12551,11 +13129,14 @@ namespace openkal::server {
                 return;
             }
             const auto character = static_cast<std::uint32_t>(c.character_id);
-            if (action == 1 && npc->index == rules.guard_npc_index) {
+            const bool cenotaph = std::find(rules.cenotaph_npc_indices.begin(),
+                                            rules.cenotaph_npc_indices.end(),
+                                            npc->index) != rules.cenotaph_npc_indices.end();
+            if (action == 1 && (npc->index == rules.guard_npc_index || cenotaph)) {
                 const auto error = m_castle_war->declare_attack(character, now);
                 send_system_chat(c,
                                  error.empty() ? "Registered for Castle War as attackers." : error);
-            } else if (action == 2 && npc->index == rules.master_npc_index) {
+            } else if (action == 2 && (npc->index == rules.master_npc_index || cenotaph)) {
                 const auto error = admit_castle_player(c, now);
                 if (!error.empty()) {
                     send_system_chat(c, error);
@@ -12567,6 +13148,11 @@ namespace openkal::server {
             } else if (action >= 5 && action <= 7 && npc->index == rules.manager_npc_index) {
                 const auto error = m_castle_war->set_tax(character, static_cast<int>(action) - 5);
                 send_system_chat(c, error.empty() ? "Castle tax policy updated." : error);
+            } else if (action == 8 && cenotaph) {
+                const auto owner = m_guilds->guild_name(m_castle_war->owner());
+                send_system_chat(c,
+                                 owner.empty() ? "The castle is unoccupied."
+                                               : "Castle owner: " + owner + ".");
             }
         };
         auto castle_chat_command = [&](ClientSession& c, const std::string& text) {
@@ -12648,7 +13234,7 @@ namespace openkal::server {
                 return;
             }
             // Each subject has the same public display for every observer.
-            std::vector<std::pair<std::uint32_t, std::vector<std::uint8_t>>> displays;
+            std::vector<std::pair<const ClientSession*, std::vector<std::uint8_t>>> displays;
             displays.reserve(present.size());
             for (const auto& subject : clients) {
                 if (subject.phase != SessionPhase::Playing) {
@@ -12673,7 +13259,7 @@ namespace openkal::server {
                     alive.set_boolean(subject.cur_hp > 0);
                     display.data.object()["castle_alive"] = alive;
                 }
-                displays.emplace_back(subject.player_id, protocol::frame_guild_response(display));
+                displays.emplace_back(&subject, protocol::frame_guild_response(display));
             }
             for (auto& peer : clients) {
                 if (peer.phase != SessionPhase::Playing || !peer.sock || !peer.sock->alive()) {
@@ -12695,11 +13281,24 @@ namespace openkal::server {
                         peer.cur_hp,
                         peer.max_hp));
                 }
-                for (const auto& [subject_id, packet] : displays) {
+                for (const auto& [subject, packet] : displays) {
+                    const auto subject_id = subject->player_id;
                     if (subject_id != peer.player_id && !peer.known_players.count(subject_id)) {
                         continue;
                     }
-                    if (peer.guild_displays[subject_id] != packet) {
+                    if (battlefield_enemies(*subject, peer)) {
+                        protocol::GuildResponse hidden;
+                        hidden.kind = protocol::GuildMessage::Display;
+                        hidden.data = platform::Json::parse("{}");
+                        hidden.data.object()["player"].set_number(subject_id);
+                        hidden.data.object()["castle_side"].set_number(
+                            static_cast<int>(subject->castle_side));
+                        auto bytes = protocol::frame_guild_response(hidden);
+                        if (peer.guild_displays[subject_id] != bytes) {
+                            peer.sock->enqueue(bytes);
+                            peer.guild_displays[subject_id] = std::move(bytes);
+                        }
+                    } else if (peer.guild_displays[subject_id] != packet) {
                         peer.sock->enqueue(packet);
                         peer.guild_displays[subject_id] = packet;
                     }
@@ -13339,6 +13938,11 @@ namespace openkal::server {
             } else {
                 const auto now = unix_now_sec();
                 const auto now_ms = steady_ms_now();
+                if (battlefield_enemies(actor, *target)) {
+                    state.status = "Player options are unavailable for battlefield opponents.";
+                    actor.sock->enqueue(protocol::frame_player_options_state(state));
+                    return;
+                }
                 if (is_assassin(actor) || is_assassin(*target)) {
                     state.status = "Player options are unavailable while wearing an Assassin Mask.";
                     send_system_chat(actor, state.status);
@@ -13575,9 +14179,15 @@ namespace openkal::server {
                     status.defeated =
                         subject.cur_hp <= 0 &&
                         (subject.castle_side != CastleWarSide::None ||
-                         subject.pvp_death_exp_percent != 0 || subject.duel_recovery_at_ms != 0);
-                    if (castle_battle && viewer.castle_side != CastleWarSide::None &&
-                        subject.castle_side != CastleWarSide::None) {
+                         triangular_participant(subject) || subject.pvp_death_exp_percent != 0 ||
+                         subject.duel_recovery_at_ms != 0);
+                    if (triangular_participant(viewer) && triangular_participant(subject)) {
+                        status.relation =
+                            triangular_enemies(viewer, subject) ? Relation::Enemy : Relation::Ally;
+                        status.battlefield_team = static_cast<std::uint8_t>(
+                            static_cast<int>(subject.triangular_team) + 1);
+                    } else if (castle_battle && viewer.castle_side != CastleWarSide::None &&
+                               subject.castle_side != CastleWarSide::None) {
                         status.relation = viewer.castle_side == subject.castle_side
                                               ? Relation::Ally
                                               : Relation::Enemy;
@@ -13596,7 +14206,7 @@ namespace openkal::server {
                     const auto display = static_cast<std::uint8_t>(
                         static_cast<int>(status.relation) | (status.attackable ? 4 : 0) |
                         (status.defeated ? 8 : 0) | (status.masked ? 16 : 0) |
-                        (status.dueling ? 32 : 0));
+                        (status.dueling ? 32 : 0) | (status.battlefield_team << 6));
                     const auto previous = viewer.pvp_displays.find(subject.player_id);
                     if (previous == viewer.pvp_displays.end() ? display != 0
                                                               : previous->second != display) {
@@ -13619,6 +14229,24 @@ namespace openkal::server {
         auto revive_at_saved_point = [&](ClientSession& c) {
             finish_pvp_death(c);
             if (c.cur_hp > 0 || is_assassin(c) || c.duel_recovery_at_ms != 0) {
+                return;
+            }
+            if (triangular_participant(c)) {
+                if (m_triangular_battle->phase(unix_now_sec()) == TriangularPhase::Battle) {
+                    cancel_rest_food(c, clients);
+                    c.resting = false;
+                    c.boosting = false;
+                    c.control_until_ms = 0;
+                    c.village_revival_deadline_ms = 0;
+                    clear_triangular_blessing(c);
+                    c.cur_hp = c.max_hp;
+                    c.cur_mp = c.max_mp;
+                    const auto team = static_cast<std::size_t>(c.triangular_team);
+                    c.triangular_respawning = true;
+                    triangular_transfer(c, m_triangular_battle->rules().camps[team]);
+                    send_cur_property(c, protocol::PropertyType::CurHp, c.cur_hp);
+                    send_cur_property(c, protocol::PropertyType::CurMp, c.cur_mp);
+                }
                 return;
             }
             if (c.castle_side != CastleWarSide::None) {
@@ -13681,17 +14309,14 @@ namespace openkal::server {
                 send_system_chat(sender, outcome.reply());
                 break;
             case ChatAction::LocalBroadcast: {
-                const auto pkt = protocol::Chatting::frame_s2c(public_player_name(sender),
-                                                               outcome.outbound_text());
                 for (auto& peer : clients) {
-                    if (peer.phase != SessionPhase::Playing || !peer.sock) {
-                        continue;
-                    }
-                    if (!coords::in_sight(sender.px, sender.py, peer.px, peer.py) ||
+                    if (peer.phase != SessionPhase::Playing || !peer.sock ||
+                        !coords::in_sight(sender.px, sender.py, peer.px, peer.py) ||
                         sender.map != peer.map) {
                         continue;
                     }
-                    peer.sock->enqueue(pkt);
+                    peer.sock->enqueue(protocol::Chatting::frame_s2c(
+                        battlefield_player_name(sender, peer), outcome.outbound_text()));
                 }
                 break;
             }
@@ -13712,6 +14337,10 @@ namespace openkal::server {
                 break;
             }
             case ChatAction::ShoutBroadcast: {
+                if (triangular_participant(sender) || sender.castle_side != CastleWarSide::None) {
+                    send_system_chat(sender, "Use battlefield or local chat here.");
+                    break;
+                }
                 const auto packet = protocol::Chatting::frame_s2c(public_player_name(sender),
                                                                   outcome.outbound_text());
                 for (auto& peer : clients) {
@@ -13722,6 +14351,10 @@ namespace openkal::server {
                 break;
             }
             case ChatAction::GuildBroadcast: {
+                if (triangular_participant(sender)) {
+                    send_system_chat(sender, "Use team chat (%) on the battlefield.");
+                    break;
+                }
                 const auto id = m_guilds ? m_guilds->membership(sender.character_id) : 0;
                 if (!id) {
                     send_system_chat(sender, "You are not in a guild.");
@@ -13738,8 +14371,8 @@ namespace openkal::server {
                 break;
             }
             case ChatAction::Whisper: {
-                if (is_assassin(sender)) {
-                    send_system_chat(sender, "You cannot whisper while wearing an Assassin Mask.");
+                if (is_assassin(sender) || triangular_participant(sender)) {
+                    send_system_chat(sender, "Whispers are unavailable in your current state.");
                     break;
                 }
                 if (m_management.enabled() && outcome.whisper_target() == kManagementSpeaker) {
@@ -13756,7 +14389,8 @@ namespace openkal::server {
                     if (peer.phase != SessionPhase::Playing || !peer.sock) {
                         continue;
                     }
-                    if (!is_assassin(peer) && peer.name == outcome.whisper_target()) {
+                    if (!is_assassin(peer) && !battlefield_enemies(sender, peer) &&
+                        peer.name == outcome.whisper_target()) {
                         target = &peer;
                         break;
                     }
@@ -13784,6 +14418,8 @@ namespace openkal::server {
 #endif
         auto test_send_snapshot = [&](ClientSession& c) {
             c.known_players.clear();
+            c.anonymous_players.clear();
+            c.triangular_drops.clear();
             player_interest_dirty = true;
             c.known_monsters.clear();
             c.known_items.clear();
@@ -14241,6 +14877,16 @@ namespace openkal::server {
             }
             if (live) {
                 *record = character_from_session(*live);
+                if (op == "inspect") {
+                    // A viewer starts at the live position, while character saves retain
+                    // the return position of a battlefield participant.
+                    record->map = live->map;
+                    record->map_x = live->px;
+                    record->map_y = live->py;
+                    record->map_z = live->pz;
+                    record->hp = live->cur_hp;
+                    record->max_hp = live->max_hp;
+                }
             }
             if (op == "login") {
                 if (source.phase != SessionPhase::WaitConnect || source.lobby.account_id) {
@@ -14625,6 +15271,11 @@ namespace openkal::server {
 
         const auto retire_client = [&](std::size_t index) {
             auto& c = clients[index];
+            if (m_triangular_battle && triangular_participant(c)) {
+                const auto now = unix_now_sec();
+                m_triangular_battle->presence(c.character_id, false, now);
+                m_triangular_battle->drop(c.character_id, triangular_position(c), now);
+            }
             if (m_castle_war && (c.castle_side != CastleWarSide::None || c.castle_return_pending) &&
                 !m_castle_war->disconnect(c.character_id, unix_now_sec())) {
                 log::error("Castle War: could not persist a participant disconnect.");
@@ -14725,10 +15376,25 @@ namespace openkal::server {
                             continue;
                         }
                         visible.insert(peer.player_id);
-                        if (viewer.known_players.insert(peer.player_id).second) {
+                        const bool anonymous = battlefield_enemies(peer, viewer);
+                        const bool was_anonymous =
+                            viewer.anonymous_players.count(peer.player_id) != 0;
+                        if (anonymous) {
+                            viewer.anonymous_players.insert(peer.player_id);
+                        } else {
+                            viewer.anonymous_players.erase(peer.player_id);
+                        }
+                        const bool fresh = viewer.known_players.insert(peer.player_id).second;
+                        if (!fresh && anonymous != was_anonymous) {
+                            viewer.sock->enqueue(
+                                protocol::CreatePlayer::frame_remove(peer.player_id));
+                            viewer.pvp_displays.erase(peer.player_id);
+                            viewer.guild_displays.erase(peer.player_id);
+                        }
+                        if (fresh || anonymous != was_anonymous) {
                             (void) viewer.sock->enqueue(
                                 protocol::CreatePlayer::frame(peer.player_id,
-                                                              public_player_name(peer),
+                                                              battlefield_player_name(peer, viewer),
                                                               static_cast<std::uint8_t>(peer.clazz),
                                                               peer.px,
                                                               peer.py,
@@ -14747,6 +15413,7 @@ namespace openkal::server {
                         if (!visible.count(*it)) {
                             (void) viewer.sock->enqueue(protocol::CreatePlayer::frame_remove(*it));
                             viewer.pvp_displays.erase(*it);
+                            viewer.anonymous_players.erase(*it);
                             it = viewer.known_players.erase(it);
                         } else {
                             ++it;
@@ -15561,6 +16228,13 @@ namespace openkal::server {
                                 if (m_config.multiplayer) {
                                     c.sock->enqueue(protocol::frame_pvp_target_health({}));
                                 }
+                                if (m_triangular_battle &&
+                                    m_triangular_battle->phase(unix_now_sec()) ==
+                                        TriangularPhase::Battle &&
+                                    m_triangular_battle->team(c.character_id) !=
+                                        TriangularTeam::None) {
+                                    (void) triangular_enter(c, unix_now_sec());
+                                }
                                 log::info("ServerHost: handshake ok (player_id=" +
                                           std::to_string(c.player_id) +
                                           " char=" + std::to_string(c.character_id) +
@@ -15663,6 +16337,13 @@ namespace openkal::server {
                             const int nx = c.px + static_cast<int>(dx);
                             const int ny = c.py + static_cast<int>(dy);
                             const int nz = c.pz + static_cast<int>(dz);
+                            if (m_triangular_battle &&
+                                m_triangular_battle->rules().contains({c.map, nx, ny, nz}) !=
+                                    triangular_participant(c)) {
+                                c.sock->enqueue(
+                                    frame_move_before(c.player_id, c.px, c.py, c.pz, 0));
+                                continue;
+                            }
                             if (g_castle_war) {
                                 const auto& rules = g_castle_war->rules();
                                 const bool inside = rules.contains(c.map, nx, ny);
@@ -15847,6 +16528,33 @@ namespace openkal::server {
                             c.indoor_fall_deadline_ms = 0;
                             c.map = c.tele_map;
                             c.tele_pending = false;
+                            c.triangular_transfer_deadline = 0;
+                            if (c.triangular_returning) {
+                                c.triangular_returning = false;
+                                if (!persist_character(m_store.get(), c)) {
+                                    c.sock->close_after_flush();
+                                    continue;
+                                }
+                            } else if (triangular_participant(c)) {
+                                m_triangular_battle->presence(c.character_id, true, unix_now_sec());
+                                if (c.triangular_respawning) {
+                                    c.triangular_respawning = false;
+                                    const int seconds = m_triangular_battle->rules()
+                                                            .respawn_blessing.duration_seconds;
+                                    if (seconds > 0) {
+                                        c.triangular_blessing_until_ms =
+                                            steady_ms_now() +
+                                            static_cast<std::uint64_t>(seconds) * 1000;
+                                        recompute_combat(c, m_world);
+                                        c.cur_hp = c.max_hp;
+                                        send_system_chat(c,
+                                                         "Respawn blessing is active for " +
+                                                             std::to_string(seconds) + " seconds.");
+                                        send_progression_snapshot(c, false);
+                                    }
+                                }
+                            }
+                            player_interest_dirty = true;
                             c.movement_budget = {};
                             movement_over_budget = false;
                             c.rush_movement_until_ms = 0;
@@ -15901,6 +16609,20 @@ namespace openkal::server {
                         if (!npc) {
                             continue;
                         }
+                        if (m_triangular_battle) {
+                            const auto& rules = m_triangular_battle->rules();
+                            const bool altar = std::find(rules.altar_indices.begin(),
+                                                         rules.altar_indices.end(),
+                                                         npc->index) != rules.altar_indices.end();
+                            if (npc->index == rules.manager_index || altar) {
+                                if (!altar || triangular_participant(c)) {
+                                    c.sock->enqueue(protocol::Quest::frame_send_html(
+                                        altar ? kTriangularAltarDialog : kTriangularManagerDialog,
+                                        npc->id));
+                                }
+                                continue;
+                            }
+                        }
                         if (npc->html == protocol::kAssassinListDialog) {
                             auto entries = m_store->load_assassin_list();
                             if (entries) {
@@ -15922,6 +16644,10 @@ namespace openkal::server {
                                 dialog = kCastleCampDialog;
                             } else if (npc->index == rules.manager_npc_index) {
                                 dialog = kCastleManagerDialog;
+                            } else if (std::find(rules.cenotaph_npc_indices.begin(),
+                                                 rules.cenotaph_npc_indices.end(),
+                                                 npc->index) != rules.cenotaph_npc_indices.end()) {
+                                dialog = kCastleCenotaphDialog;
                             }
                             if (dialog != 0) {
                                 c.sock->enqueue(protocol::Quest::frame_send_html(dialog, npc->id));
@@ -16007,6 +16733,10 @@ namespace openkal::server {
                                type == static_cast<std::uint8_t>(protocol::C2S::Quest)) {
                         std::uint32_t key = 0;
                         if (!protocol::Quest::parse_quest(payload.data(), payload.size(), key)) {
+                            continue;
+                        }
+                        if (protocol::Quest::key_quest(key) == kTriangularBattleQuest) {
+                            triangular_dialog_action(c, protocol::Quest::key_flag(key));
                             continue;
                         }
                         if (m_castle_war && protocol::Quest::key_quest(key) == kCastleWarQuest) {
@@ -16159,7 +16889,8 @@ namespace openkal::server {
                                 if (kind == WearKind::AssassinMask && !slot->equipped &&
                                     (!m_config.multiplayer || c.cur_hp <= 0 || c.tele_pending ||
                                      c.castle_side != CastleWarSide::None ||
-                                     c.castle_return_pending || c.duel_peer != 0 ||
+                                     c.castle_return_pending || triangular_participant(c) ||
+                                     c.triangular_returning || c.duel_peer != 0 ||
                                      is_assassin(c))) {
                                     send_system_chat(c,
                                                      "The Assassin Mask cannot be worn right now.");
@@ -17737,6 +18468,24 @@ namespace openkal::server {
                         }
                         (void) tile_x;
                         (void) tile_y;
+                        const auto essence = std::find(
+                            triangular_drop_ids.begin(), triangular_drop_ids.end(), item_id);
+                        if (m_triangular_battle && item_id != 0 &&
+                            essence != triangular_drop_ids.end()) {
+                            const auto index =
+                                static_cast<std::size_t>(essence - triangular_drop_ids.begin());
+                            const auto& dropped = m_triangular_battle->essences()[index].dropped;
+                            if (dropped && triangular_participant(c) && !c.tele_pending &&
+                                c.cur_hp > 0 && c.triangular_drops.count(item_id) &&
+                                c.map == dropped->map &&
+                                in_npc_talk_range(c.px, c.py, dropped->x, dropped->y) &&
+                                m_triangular_battle->pick_up(
+                                    c.character_id, index, unix_now_sec())) {
+                                *essence = 0;
+                                send_system_chat(c, "Ancient Essence acquired.");
+                            }
+                            continue;
+                        }
                         std::lock_guard<std::mutex> lock(m_world_mutex);
                         (void) pickup_ground_item(
                             c, item_id, m_world, m_store.get(), m_next_iid, clients, parties);
@@ -17775,6 +18524,40 @@ namespace openkal::server {
                                type == static_cast<std::uint8_t>(protocol::C2S::Chatting)) {
                         std::string text;
                         if (!protocol::Chatting::parse_c2s(payload.data(), payload.size(), text)) {
+                            continue;
+                        }
+                        if (text == "/triangular" || text == "/triangular leave" ||
+                            (!text.empty() && text.front() == '%' && m_triangular_battle)) {
+                            const auto now_ms = steady_ms_now();
+                            if (now_ms < c.next_msg_ms) {
+                                continue;
+                            }
+                            c.next_msg_ms = now_ms + ChatService::kRateLimitMs;
+                            const auto now = unix_now_sec();
+                            if (text == "/triangular") {
+                                triangular_status(c, now);
+                            } else if (text == "/triangular leave") {
+                                if (m_triangular_battle && triangular_participant(c) &&
+                                    !c.tele_pending &&
+                                    m_triangular_battle->leave(
+                                        c.character_id, triangular_position(c), now)) {
+                                    triangular_exit(c);
+                                } else {
+                                    send_system_chat(c,
+                                                     "You cannot leave the battlefield right now.");
+                                }
+                            } else if (triangular_participant(c) && text.size() > 1) {
+                                const auto packet = protocol::Chatting::frame_s2c(
+                                    public_player_name(c), "[Team] " + text.substr(1));
+                                for (auto& peer : clients) {
+                                    if (peer.phase == SessionPhase::Playing && peer.sock &&
+                                        peer.triangular_team == c.triangular_team) {
+                                        peer.sock->enqueue(packet);
+                                    }
+                                }
+                            } else {
+                                send_system_chat(c, "Team chat is available on the battlefield.");
+                            }
                             continue;
                         }
                         if (text == "/surrender" || text == "/duel" ||
@@ -17873,6 +18656,7 @@ namespace openkal::server {
                                type == static_cast<std::uint8_t>(protocol::C2S::GameExit)) {
                         bool saved = false;
                         if (c.castle_side == CastleWarSide::None && !c.castle_return_pending &&
+                            !triangular_participant(c) && !c.triangular_returning &&
                             protocol::GameExit::parse_client_request(payload.data(),
                                                                      payload.size())) {
                             const bool character_saved = persist_character(m_store.get(), c);
@@ -19267,6 +20051,7 @@ namespace openkal::server {
                                                : !pvp_allows_support(c, target.session)) ||
                                     (special == protocol::KnightSpecialKind::Revival &&
                                      (c.castle_side != CastleWarSide::None ||
+                                      triangular_participant(c) ||
                                       (target.session &&
                                        (is_assassin(*target.session) ||
                                         target.session->duel_recovery_at_ms != 0)))) ||
@@ -23032,6 +23817,11 @@ namespace openkal::server {
                     if (!advance_exp_event(event_now)) {
                         log::error("ServerHost: failed to persist EXP event transition");
                     }
+                    if (m_triangular_battle && !triangular_tick(event_now)) {
+                        log::error("Triangular Battle: could not persist event state.");
+                        m_stop_requested = true;
+                        break;
+                    }
                     if (m_castle_war) {
                         for (auto& peer : clients) {
                             if (peer.phase == SessionPhase::Playing &&
@@ -23220,6 +24010,34 @@ namespace openkal::server {
                              static_cast<std::uint64_t>(round.battle),
                              static_cast<std::uint64_t>(rules.round(round.end).battle)});
                     }
+                    if (m_triangular_battle) {
+                        const auto& rules = m_triangular_battle->rules();
+                        auto round = rules.round(event_now);
+                        if (round.registration < event_now) {
+                            round = rules.round(round.reset);
+                        }
+                        auto& events = snapshot.events;
+                        events.erase(std::remove_if(events.begin(),
+                                                    events.end(),
+                                                    [](const auto& event) {
+                                                        return event.id == "triangular_battle";
+                                                    }),
+                                     events.end());
+                        if (events.size() == protocol::ClockSync::kMaxEvents) {
+                            const auto generic =
+                                std::find_if(events.rbegin(), events.rend(), [](const auto& event) {
+                                    return event.id != "castle_war";
+                                });
+                            if (generic != events.rend()) {
+                                events.erase(std::prev(generic.base()));
+                            }
+                        }
+                        events.push_back(
+                            {"triangular_battle",
+                             "Triangular Battle",
+                             static_cast<std::uint64_t>(round.registration),
+                             static_cast<std::uint64_t>(rules.round(round.reset).registration)});
+                    }
                     if (!peer.sock->enqueue(protocol::ClockSync::frame(snapshot))) {
                         peer.sock->close_after_flush();
                     }
@@ -23240,13 +24058,21 @@ namespace openkal::server {
                 }
                 for (auto& c : clients) {
                     if (c.phase == SessionPhase::Playing) {
-                        if (c.castle_return_deadline_ms && now_ms >= c.castle_return_deadline_ms) {
+                        if ((c.castle_return_deadline_ms &&
+                             now_ms >= c.castle_return_deadline_ms) ||
+                            (c.triangular_transfer_deadline &&
+                             now_ms >= c.triangular_transfer_deadline)) {
                             c.sock->close();
                             continue;
                         }
                         tick_collection_expiry_and_profile(c, m_world, m_store.get(), now_ms);
                         c.attack_cooldown = std::max(0.0f, c.attack_cooldown - elapsed);
                         c.aggro_immune_left = std::max(0.0f, c.aggro_immune_left - elapsed);
+                        if (c.triangular_blessing_until_ms &&
+                            (c.cur_hp <= 0 || now_ms >= c.triangular_blessing_until_ms)) {
+                            clear_triangular_blessing(c);
+                            send_progression_snapshot(c, false);
+                        }
                         finish_pvp_death(c);
                         if (c.duel_peer != 0) {
                             const auto* peer = find_playing_player(clients, c.duel_peer);
@@ -23258,12 +24084,16 @@ namespace openkal::server {
                         }
                         if (c.cur_hp <= 0 && c.duel_recovery_at_ms == 0) {
                             if (c.village_revival_deadline_ms == 0) {
-                                const auto delay =
-                                    c.castle_side == CastleWarSide::None
-                                        ? kVillageRevivalDelayMs
-                                        : static_cast<std::uint64_t>(
-                                              m_castle_war->rules().respawn_seconds) *
-                                              1000;
+                                auto delay = kVillageRevivalDelayMs;
+                                if (triangular_participant(c)) {
+                                    delay = static_cast<std::uint64_t>(
+                                                m_triangular_battle->rules().respawn_seconds) *
+                                            1000;
+                                } else if (c.castle_side != CastleWarSide::None) {
+                                    delay = static_cast<std::uint64_t>(
+                                                m_castle_war->rules().respawn_seconds) *
+                                            1000;
+                                }
                                 c.village_revival_deadline_ms = now_ms + delay;
                             } else if (now_ms >= c.village_revival_deadline_ms) {
                                 revive_at_saved_point(c);

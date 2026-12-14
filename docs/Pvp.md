@@ -5,6 +5,10 @@ During Castle War and duels, the local player's side has blue nameplates and
 the opposing side has red nameplates. The server sends each client the
 allegiance and attack eligibility of visible players.
 
+Opposing Castle War players appear under battlefield aliases.
+[Triangular Battle](TriangularBattle.md) uses three faction colors, anonymous
+opponents, team chat and its own objective scoreboard.
+
 ## Assassin Mask
 
 Buy an Assassin Mask from the Mask Merchant (NPC 213) in Temporary Fort

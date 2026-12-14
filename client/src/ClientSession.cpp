@@ -1723,6 +1723,8 @@ int openkal::client::ClientSession::Impl::run(int argc, char** argv, bool skip_s
     talent_tree.set_class(boot.selected.clazz);
     talent_tree.set_layout(&ui_layouts.get("talent_tree"));
     client::MinimapWidgetData world_map_data;
+    client::UiDocument triangular_hud;
+    client::UiView::reload(triangular_hud, &ui_layouts.get("triangular_battle"));
     client::WorldMapWidget::TileLoadState world_map_tiles;
     bool riding_window_positioned = false;
     bool riding_window_dragging = false;
@@ -5700,6 +5702,7 @@ int openkal::client::ClientSession::Impl::run(int argc, char** argv, bool skip_s
         }
         const bool skill_layout_hot = ui_layouts.poll() > 0;
         if (skill_layout_hot) {
+            client::UiView::reload(triangular_hud, &ui_layouts.get("triangular_battle"));
             powerbook.set_layout(&ui_layouts.get("powerbook"));
             honor_window.set_layout(&ui_layouts.get("honor"));
             quest_journal_win.set_snitch_context(
@@ -12443,6 +12446,13 @@ int openkal::client::ClientSession::Impl::run(int argc, char** argv, bool skip_s
             }
 
             const auto name_color = [](const protocol::PvpStatus& status) {
+                constexpr std::array<client::RgbColor, 3> teams{
+                    client::RgbColor{0.52f, 0.72f, 1.0f},
+                    client::RgbColor{1.0f, 0.83f, 0.44f},
+                    client::RgbColor{1.0f, 0.53f, 0.48f}};
+                if (status.battlefield_team > 0) {
+                    return teams[status.battlefield_team - 1];
+                }
                 if (status.masked || status.relation == protocol::PvpRelation::Enemy) {
                     return client::RgbColor{1.0f, 0.28f, 0.28f};
                 }
@@ -12520,6 +12530,13 @@ int openkal::client::ClientSession::Impl::run(int argc, char** argv, bool skip_s
                                                    name_color(status));
                 }
                 overhead_chat.draw(*engine, name_font, remote->name(), sx, label_y);
+                const auto& carriers = net.triangular_status().carriers;
+                if (std::any_of(carriers.begin(), carriers.end(), [&](const auto& c) {
+                        return c.player_id == remote->id();
+                    })) {
+                    name_font.draw_centered(
+                        *engine, sx, label_y - 20.0f, "!", 1.0f, 0.26f, 0.19f, 1.2f);
+                }
                 if (show_target_hp) {
                     const float ratio = static_cast<float>(pvp_health->hp) / pvp_health->max_hp;
                     client::Nameplate::draw_hp(ui, sx, hp_y, ratio, large_target_hp);
@@ -12531,13 +12548,19 @@ int openkal::client::ClientSession::Impl::run(int argc, char** argv, bool skip_s
             const std::string own_name =
                 own_status.masked ? std::string(protocol::kAssassinName) : boot.selected.name;
             const bool show_local_name = client_settings.show_own_name;
+            const auto& own_carriers = net.triangular_status().carriers;
+            const bool show_own_essence =
+                name_font.ready() && net.triangular_status().team &&
+                std::any_of(own_carriers.begin(), own_carriers.end(), [&](const auto& carrier) {
+                    return carrier.player_id == net.local_player_id();
+                });
             const bool show_own_label =
                 name_font.ready() &&
                 (show_local_name || !overhead_chat.message(own_name).empty() || own_status.masked ||
                  own_status.relation != protocol::PvpRelation::Neutral ||
                  !net.guild_name(net.local_player_id()).empty());
             const bool show_own_hp = std::chrono::steady_clock::now() < player_overhead_hp_until;
-            if (show_own_label || show_own_hp) {
+            if (show_own_label || show_own_hp || show_own_essence) {
                 const auto [hx, hy, hz] =
                     show_own_hp ? player_hp_anchor(player_actor, local_player.clazz(), player_model)
                                 : engine::Vec3{local_player.pos().x,
@@ -12576,6 +12599,10 @@ int openkal::client::ClientSession::Impl::run(int argc, char** argv, bool skip_s
                             guild_label,
                             name_color(own_status));
                         overhead_chat.draw(*engine, name_font, own_name, sx, label_y);
+                    }
+                    if (show_own_essence) {
+                        name_font.draw_centered(
+                            *engine, sx, sy - 20.0f, "!", 1.0f, 0.26f, 0.19f, 1.2f);
                     }
                     if (show_own_hp && sx >= -40.0f && sy >= -20.0f && sx <= sw + 40.0f &&
                         sy <= sh + 20.0f) {
@@ -12676,6 +12703,18 @@ int openkal::client::ClientSession::Impl::run(int argc, char** argv, bool skip_s
             world_map_data.set_origin_patch(profile.origin_patch());
             world_map_data.set_camera_yaw_rad(cam.yaw_rad());
             world_map_data.set_player_yaw_rad(local_player.yaw());
+            const auto& battlefield = net.triangular_status();
+            if (battlefield.team) {
+                for (std::size_t i = 0; i < battlefield.carriers.size(); ++i) {
+                    const auto& carrier = battlefield.carriers[i];
+                    if (carrier.player_id) {
+                        world_map_data.set_battlefield_marker(
+                            i,
+                            coords::to_client(carrier.x, profile.origin_patch()),
+                            coords::to_client(carrier.y, profile.origin_patch()));
+                    }
+                }
+            }
             world_map_data.set_area_name(std::string(
                 uses_indoor_visuals() ? client::MinimapWidget::dungeon_area_name(local_map)
                                       : client::MinimapWidget::area_name(local_player.pos().x,
@@ -12708,6 +12747,31 @@ int openkal::client::ClientSession::Impl::run(int argc, char** argv, bool skip_s
                                    game_menu.open() || settings_window.open());
             game_hud.update_menu_pointer(input, menu_pointer_blocked());
             game_hud.draw(ui, *engine, status, world_map_data, exp);
+            if (battlefield.team && !triangular_hud.widgets().empty()) {
+                const auto seconds = battlefield.seconds_left % 60;
+                const auto minutes = battlefield.seconds_left / 60;
+                client::UiVarMap vars;
+                vars["triangular.human"] = std::to_string(battlefield.score[0]);
+                vars["triangular.demon"] = std::to_string(battlefield.score[1]);
+                vars["triangular.doggebi"] = std::to_string(battlefield.score[2]);
+                vars["triangular.time"] =
+                    std::to_string(minutes) + (seconds < 10 ? ":0" : ":") + std::to_string(seconds);
+                const float scale = game_hud.scale();
+                const float width = triangular_hud.window_w() * scale;
+                client::UiView::draw(*engine,
+                                     ui,
+                                     triangular_hud,
+                                     (input.width - width) * 0.5f,
+                                     12.0f * scale,
+                                     width,
+                                     triangular_hud.window_h() * scale,
+                                     scale,
+                                     vars,
+                                     name_font,
+                                     name_font,
+                                     nullptr,
+                                     false);
+            }
             {
                 const auto now = std::chrono::steady_clock::now().time_since_epoch();
                 const std::uint64_t now_ms = static_cast<std::uint64_t>(

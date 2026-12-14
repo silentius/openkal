@@ -1077,6 +1077,11 @@ namespace openkal::client {
             return m_pvp_target_health;
         }
 
+        /** @return Score and objective markers during Triangular Battle. */
+        [[nodiscard]] const protocol::TriangularStatus& triangular_status() const {
+            return m_triangular_status;
+        }
+
         /** @return Latest authoritative party snapshot. */
         const protocol::PartyState& party() const {
             return m_party;
@@ -2361,6 +2366,7 @@ namespace openkal::client {
         bool m_pvp_health_supported = false;
         protocol::PvpTargetHealthRequest m_pvp_health_request;
         std::optional<protocol::PvpTargetHealth> m_pvp_target_health;
+        protocol::TriangularStatus m_triangular_status;
         std::unordered_set<std::uint32_t> m_pending_duel_defeats;
         std::uint64_t m_guild_serial = 0, m_guild_request = 0;
         std::deque<protocol::PartyItemNotice> m_pending_party_items;

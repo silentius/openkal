@@ -49,6 +49,10 @@ round. Its existing balances are imported once as total Honor, with zero
 weekly Honor and zero Reward Points. New Castle War awards currently add Honor
 Points. Their Reward Point amounts are a separate balancing decision.
 
+[Triangular Battle](TriangularBattle.md#reward-and-recovery-policies) commits
+its final score, Honor and timed Explosive Blow bonus together. An interrupted
+round uses the configured draw amount for eligible participants.
+
 ## Historical E-Mok rule
 
 An optional historical E-Mok ruleset can add a time bonus based on the

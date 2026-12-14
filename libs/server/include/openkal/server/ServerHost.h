@@ -13,6 +13,7 @@
 #include "openkal/map/MapCatalog.h"
 #include "openkal/map/Portal.h"
 #include "openkal/server/CastleWarService.h"
+#include "openkal/server/TriangularBattle.h"
 #include "openkal/server/ClockSchedule.h"
 #include "openkal/server/Config.h"
 #include "openkal/server/FishingCatalog.h"
@@ -121,6 +122,9 @@ namespace openkal::server {
 
         /** Castle War, initialized after the guild roster and before gameplay. */
         std::unique_ptr<CastleWarService> m_castle_war;
+
+        /** Dedicated multiplayer battlefield coordinator. */
+        std::unique_ptr<TriangularBattle> m_triangular_battle;
 
         /** Authoritative game world. */
         GameWorld m_world;

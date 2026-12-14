@@ -85,6 +85,10 @@ strip, with a prominent server time, a thin divider and a compact online row. Th
 `clock_event_options.json` uses standard buttons, fill, border and text widgets.
 The Misc settings checkbox uses `settings.misc.clock`; all clock bindings and
 server notice configuration are documented under `clock` in `VARIABLES.md`.
+
+The Triangular Battle HUD uses the existing fill and text widgets. Its
+`triangular` variables come from the battlefield snapshot described in
+[`VARIABLES.md`](VARIABLES.md).
 The **Show own name** checkbox uses `settings.misc.show_own_name` and the
 `settings.show_own_name_checked` label binding.
 No widget type or schema extension is needed. The UI editor supplies synthetic

@@ -1,0 +1,42 @@
+{
+  "schema": "openkal.triangular_battle/v1",
+  "enabled": false,
+  "schedule": {
+    "utc_offset_minutes": 540,
+    "weekday": 3,
+    "registration_minute": 60,
+    "registration_seconds": 5400,
+    "matching_seconds": 600,
+    "admission_seconds": 1200,
+    "battle_seconds": 1800,
+    "results_seconds": 180
+  },
+  "rules": {
+    "minimum_level": 70,
+    "minimum_play_seconds": 1200,
+    "respawn_seconds": 10,
+    "respawn_blessing": {
+      "duration_seconds": 10,
+      "defense_bonus": 100,
+      "resistance_bonus": 100,
+      "max_hp_bonus": 400
+    },
+    "essence_seconds": 300,
+    "buff_interval_seconds": 180,
+    "buff_radius": 192,
+    "crash_draw_honor": 300,
+    "minimum_activity": 0,
+    "minimum_skills": 0
+  },
+  "layout": {
+    "manager_index": 0,
+    "dropped_essence_item": 0,
+    "altar_indices": [0, 0, 0],
+    "bounds": [0, 0, 0, 0],
+    "camps": [
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+      [0, 0, 0, 0]
+    ]
+  }
+}

@@ -433,6 +433,23 @@ namespace openkal::client {
 
         const float cx = inner_x + inner_w * 0.5f;
         const float cy = inner_y + inner_h * 0.5f;
+        if (ui.renderer()) {
+            for (const auto& marker_position : data.battlefield_markers()) {
+                if (!marker_position) {
+                    continue;
+                }
+                const float factor = data.dungeon() ? kDungeonPixelsPerCell : kPixelsPerCell;
+                const float world_step = static_cast<float>(map::kTerrainCellSize);
+                const float px =
+                    cx + ((*marker_position)[0] - data.world_x()) * zoom * factor / world_step;
+                const float py =
+                    cy - ((*marker_position)[1] - data.world_z()) * zoom * factor / world_step;
+                if (px >= inner_x + 3 && px <= inner_x + inner_w - 3 && py >= inner_y + 3 &&
+                    py <= inner_y + inner_h - 3) {
+                    ui.renderer()->draw_ui_rect(px - 3, py - 3, 6, 6, 1.0f, 0.23f, 0.16f, 1.0f);
+                }
+            }
+        }
         const float marker = 16.0f * std::min(sx, sy);
         const auto camera = ui.tex_info("camera.GTX");
         if (camera.handle()) {

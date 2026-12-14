@@ -1639,6 +1639,7 @@ namespace openkal::client {
         m_guild_view = {};
         m_guild_displays.clear();
         m_pvp_status.clear();
+        m_triangular_status = {};
         m_pvp_health_supported = false;
         m_pvp_health_request = {};
         m_pvp_target_health.reset();
@@ -1771,6 +1772,11 @@ namespace openkal::client {
                     m_pvp_target_health.reset();
                 }
             }
+            return true;
+        }
+        if (type == static_cast<std::uint8_t>(protocol::S2C::TriangularBattle)) {
+            (void) protocol::parse_triangular_status(
+                payload.data(), payload.size(), m_triangular_status);
             return true;
         }
         if (type == static_cast<std::uint8_t>(protocol::S2C::PvpTargetHealth)) {

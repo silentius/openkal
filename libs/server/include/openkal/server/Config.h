@@ -75,6 +75,8 @@ namespace openkal::server {
         std::string guild_rules_path;
         /** Physical multiplayer Castle War policy; empty disables the event. */
         std::string castle_war_path;
+        /** Private configuration for the scheduled Triangular Battle. */
+        std::string triangular_battle_path;
         /** Inclusive Assassin-safe rectangles as [map, min x, min y, max x, max y]. */
         std::vector<std::array<int, 5>> assassin_safe_areas;
         /** Server-owned role command policy; empty denies privileged multiplayer commands. */

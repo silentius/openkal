@@ -1186,6 +1186,9 @@ if(OPENKAL_WITH_POSTGRES)
   add_test(NAME pvp_server COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_postgres_multiplayer.py" "$<TARGET_FILE:openkal_test_castle_war_server>" pvp)
   set_tests_properties(pvp_server PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90 LABELS "postgres-integration" RUN_SERIAL TRUE)
+  add_test(NAME triangular_battle_server COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_postgres_multiplayer.py" "$<TARGET_FILE:openkal_test_castle_war_server>" triangular)
+  set_tests_properties(triangular_battle_server PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90 LABELS "postgres-integration" RUN_SERIAL TRUE)
 
 
 endif()
@@ -1493,3 +1496,9 @@ add_test(NAME image_inventory
   COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/check_image_inventory.py")
 add_test(NAME installed_launcher
   COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_installed_launcher.py")
+
+add_executable(openkal_test_triangular_battle TriangularBattleTest.cpp)
+target_link_libraries(openkal_test_triangular_battle PRIVATE openkal::server)
+target_compile_definitions(openkal_test_triangular_battle PRIVATE OPENKAL_REPO_ROOT="${CMAKE_SOURCE_DIR}")
+openkal_target_warnings(openkal_test_triangular_battle)
+add_test(NAME triangular_battle COMMAND openkal_test_triangular_battle)
