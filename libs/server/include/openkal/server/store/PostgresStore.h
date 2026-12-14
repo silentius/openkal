@@ -52,6 +52,14 @@ namespace openkal::server {
                                              const platform::Json& state,
                                              const std::vector<HonorGrant>& awards = {}) override;
 
+        /** @copydoc IDataStore::load_triangular_battle */
+        [[nodiscard]] bool load_triangular_battle(platform::Json& state) override;
+
+        /** @copydoc IDataStore::commit_triangular_battle */
+        [[nodiscard]] bool commit_triangular_battle(std::uint64_t expected_revision,
+                                                    const platform::Json& state,
+                                                    const std::vector<HonorGrant>& awards) override;
+
         /** @copydoc IDataStore::load_honor */
         [[nodiscard]] std::optional<protocol::HonorStatus>
         load_honor(std::int32_t character_id, std::int64_t week_start) override;
@@ -428,6 +436,12 @@ namespace openkal::server {
 
       private:
         struct Impl;
+
+        [[nodiscard]] bool load_battlefield_state(const char* query, platform::Json& state);
+        [[nodiscard]] bool commit_battlefield_state(const char* statement,
+                                                    std::uint64_t expected_revision,
+                                                    const platform::Json& state,
+                                                    const std::vector<HonorGrant>& awards);
 
         /** PostgreSQL connection and statement state. */
         std::unique_ptr<Impl> m_impl;

@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -67,6 +68,8 @@ namespace openkal::protocol {
         bool masked = false;
         /** True while the player is dueling or recovering from a duel defeat. */
         bool dueling = false;
+        /** Public faction color, zero outside Triangular Battle and 1–3 during it. */
+        std::uint8_t battlefield_team = 0;
     };
 
     /** Encodes a PvP status update.
@@ -83,6 +86,33 @@ namespace openkal::protocol {
      */
     [[nodiscard]] bool
     parse_pvp_status(const std::uint8_t* data, std::size_t size, PvpStatus& status);
+
+    /** A public objective carrier and their server pixel position. */
+    struct TriangularCarrier {
+        std::uint32_t player_id = 0;
+        std::int32_t x = 0;
+        std::int32_t y = 0;
+    };
+
+    /** Scoreboard and objective markers sent to a battlefield participant. */
+    struct TriangularStatus {
+        std::uint8_t team = 0;
+        std::uint32_t seconds_left = 0;
+        std::array<std::uint8_t, 3> score{};
+        std::array<TriangularCarrier, 3> carriers{};
+    };
+
+    /** @param status Recipient's battlefield snapshot. @return Framed server packet. */
+    [[nodiscard]] std::vector<std::uint8_t> frame_triangular_status(const TriangularStatus& status);
+
+    /** Decodes a battlefield snapshot.
+     * @param data Packet payload.
+     * @param size Size in bytes.
+     * @param status Decoded snapshot.
+     * @return True when every field is valid.
+     */
+    [[nodiscard]] bool
+    parse_triangular_status(const std::uint8_t* data, std::size_t size, TriangularStatus& status);
 
     /** Selects one opponent for health updates or clears the selection with player ID zero. */
     struct PvpTargetHealthRequest {

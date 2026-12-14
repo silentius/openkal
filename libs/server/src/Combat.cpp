@@ -1165,6 +1165,7 @@ namespace openkal::server {
             }
             int chance = get_palsy_chance(
                 attacker.upgrade_level, attacker.level, target.level, target.is_player);
+            chance += attacker.explosive_chance_bonus;
             if (!target.is_player) {
                 if ((attacker.bstate & protocol::kCbsPayUpXBlow5) != 0) {
                     chance += 5;

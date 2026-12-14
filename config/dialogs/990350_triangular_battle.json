@@ -1,0 +1,11 @@
+{
+  "id": 990350,
+  "caption": "Triangular Battle",
+  "lines": ["Register for Triangular Battle or enter after team matching."],
+  "links": [
+    { "type": "quest", "quest": [64991, 1], "text": "Register." },
+    { "type": "quest", "quest": [64991, 2], "text": "Enter the battlefield." },
+    { "type": "quest", "quest": [64991, 3], "text": "Show schedule and scores." },
+    { "type": "close", "text": "Close." }
+  ]
+}

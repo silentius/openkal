@@ -22,6 +22,10 @@ master, attack camp guide, and territory manager by NPC definition index.
 The server uses those definitions' loaded positions and checks interaction
 range on every action.
 
+Set `layout.cenotaph_npc_indices` to the optional public monument NPC
+definitions. Each monument shows the current castle owner and offers the same
+phase-gated attack declaration and admission actions as the Guard and Master.
+
 Each flag references a monster definition with the CastleStandard race. Slot
 zero is the large flag and the other slots are the small flags. Enable any
 territory merchant's purchase-price policy by listing its NPC index in

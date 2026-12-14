@@ -18,6 +18,8 @@
 #include "openkal/map/WorldGrid.h"
 
 #include <algorithm>
+#include <array>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -26,6 +28,22 @@ namespace openkal::client {
     /** Per-frame snapshot used to pan the minimap onto the local player. */
     class MinimapWidgetData {
       public:
+        /** Sets a public carrier's marker.
+         * @param index Essence slot.
+         * @param x Carrier world X.
+         * @param z Carrier world Z.
+         */
+        void set_battlefield_marker(std::size_t index, float x, float z) {
+            if (index < m_battlefield_markers.size()) {
+                m_battlefield_markers[index] = std::array<float, 2>{x, z};
+            }
+        }
+
+        /** @return Visible essence carrier positions. */
+        [[nodiscard]] const auto& battlefield_markers() const {
+            return m_battlefield_markers;
+        }
+
         /** @return Player world X. */
         [[nodiscard]] float world_x() const {
             return m_world_x;
@@ -243,6 +261,7 @@ namespace openkal::client {
 
         /** Profile origin patch (ToClient, usually 32). */
         int m_origin_patch = 32;
+        std::array<std::optional<std::array<float, 2>>, 3> m_battlefield_markers{};
     };
 
     /**

@@ -110,6 +110,7 @@ namespace openkal::server {
         }
         for (const auto* field : {"guild_rules_file",
                                   "castle_war_file",
+                                  "triangular_battle_file",
                                   "user_roles_file",
                                   "management_socket",
                                   "management_token_file",
@@ -176,6 +177,13 @@ namespace openkal::server {
         }
         if (const auto* castle_war = config.get("castle_war_file")) {
             result.castle_war_path = local_path(castle_war->string()).string();
+        }
+        if (const auto* triangular = config.get("triangular_battle_file")) {
+            if (!triangular->is_string()) {
+                error = "triangular_battle_file must be a path string.";
+                return std::nullopt;
+            }
+            result.triangular_battle_path = local_path(triangular->string()).string();
         }
         if (const auto* roles = config.get("user_roles_file")) {
             result.user_roles_path = local_path(roles->string()).string();

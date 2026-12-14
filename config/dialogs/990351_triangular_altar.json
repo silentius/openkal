@@ -1,0 +1,10 @@
+{
+  "id": 990351,
+  "caption": "Battlefield Altar",
+  "lines": ["Take an essence from an opposing altar and install it at your team's altar."],
+  "links": [
+    { "type": "quest", "quest": [64991, 4], "text": "Take an Ancient Essence." },
+    { "type": "quest", "quest": [64991, 5], "text": "Install the carried essence." },
+    { "type": "close", "text": "Close." }
+  ]
+}

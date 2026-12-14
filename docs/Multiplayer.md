@@ -300,6 +300,12 @@ Castle War uses the dedicated guild service and PostgreSQL. Add
 event settings. See [Castle War](CastleWar.md) for the deployment template,
 schedule, runtime map data, and player commands.
 
+## Triangular Battle
+
+Triangular Battle uses PostgreSQL. Set `"triangular_battle_file": "triangular_battle.json"`
+in private `server.json`. See [Triangular Battle](TriangularBattle.md) for
+the template, arena setup and player controls.
+
 ## Character roles and privileged commands
 
 `characters.role` is server-owned: 0 is Player, 1 Moderator, 2 Co-Admin, and

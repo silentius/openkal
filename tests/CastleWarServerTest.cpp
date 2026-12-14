@@ -110,6 +110,13 @@ namespace {
                         break;
                     }
                     m_buffer.erase(m_buffer.begin(), m_buffer.begin() + size);
+                    if (type == static_cast<std::uint8_t>(protocol::S2C::CreatePlayer)) {
+                        protocol::CreatePlayerFields info;
+                        if (protocol::CreatePlayer::parse(payload.data(), payload.size(), info) &&
+                            info.name.find("Opponent ") == 0) {
+                            m_saw_battlefield_alias = true;
+                        }
+                    }
                     if (type == static_cast<std::uint8_t>(opcode) && predicate(payload)) {
                         return true;
                     }
@@ -120,6 +127,12 @@ namespace {
                 }
             } while (Clock::now() < end);
             return false;
+        }
+
+        bool receive_battlefield_alias() {
+            return m_saw_battlefield_alias ||
+                   receive(protocol::S2C::CreatePlayer,
+                           [&](const auto&) { return m_saw_battlefield_alias; });
         }
 
         void enter(std::uint32_t& guard, std::uint32_t& master, bool expect_blocker) {
@@ -222,7 +235,7 @@ namespace {
             return state;
         }
 
-        void teleport(int x, int y) {
+        void teleport(int x, int y, Clock::duration ack_delay = 0ms) {
             using namespace protocol;
             int z = 0;
             require(receive(
@@ -241,6 +254,7 @@ namespace {
                         },
                         15s),
                     "receive authoritative Castle War transfer");
+            std::this_thread::sleep_for(ack_delay);
             send(Teleport::frame_client_ack(1, z), "acknowledge Castle War transfer");
         }
 
@@ -348,6 +362,7 @@ namespace {
       private:
         std::uint32_t m_id = 0;
         std::uint64_t m_options_request = 0;
+        bool m_saw_battlefield_alias = false;
         std::unique_ptr<server::ISession> m_session;
         std::vector<std::uint8_t> m_buffer;
     };
@@ -1022,10 +1037,214 @@ namespace {
                 "the table retains exactly the 50 newest entries and prunes older rows");
     }
 
+    void exercise_triangular(server::ServerConfig config,
+                             server::PostgresStore& store,
+                             const std::filesystem::path& root,
+                             std::uint16_t port) {
+        using namespace protocol;
+        config.castle_war_path.clear();
+        config.triangular_battle_path = (root / "triangular.json").string();
+        write(root / "items/sword.json", R"({"index":62105,"name":"Owned Sword",
+            "class":["weapon","sword"],"wear":1,"range":36,
+            "specialty":{"hit":10000,"attack":[180, 180]}})");
+        auto attacker = store.load_character(1).value();
+        auto defender = store.load_character(3).value();
+        attacker.hp = 1000;
+        defender.hp = 100;
+        require(store.save_character(attacker) && store.save_character(defender),
+                "set deterministic combat health for the respawn test");
+        for (int i = 0; i < 3; ++i) {
+            const int index = 62111 + i;
+            const int coord = kCamp + 10 * i;
+            write(root / "npcs" / (std::to_string(index) + ".json"),
+                  "{\"index\":" + std::to_string(index) + ",\"name\":\"Test Altar\",\"xy\":[" +
+                      std::to_string(coord) + "," + std::to_string(kCamp) + ",100]}");
+        }
+        const auto now = std::time(nullptr);
+        const auto start = now - now % 60;
+        const auto calendar = *std::gmtime(&start);
+        auto rules = platform::Json::parse(R"({
+            "schema": "openkal.triangular_battle/v1",
+            "enabled": true,
+            "schedule": {"utc_offset_minutes":0, "matching_seconds":2,
+                         "admission_seconds":5, "battle_seconds":20, "results_seconds":5},
+            "rules": {"minimum_play_seconds":2, "buff_interval_seconds":180,
+                      "respawn_seconds":1, "respawn_blessing": {"duration_seconds":4,
+                        "defense_bonus":160, "resistance_bonus":125, "max_hp_bonus":425}},
+            "layout": {"manager_index":62100, "dropped_essence_item":62105,
+                       "altar_indices":[62111,62112,62113],
+                       "bounds":[1200,1200,1320,1320],
+                       "camps":[[0,1250,1250,100],[0,1260,1250,100],[0,1270,1250,100]]}
+        })");
+        auto& schedule = rules.object()["schedule"].object();
+        schedule["weekday"].set_number(calendar.tm_wday);
+        schedule["registration_minute"].set_number(calendar.tm_hour * 60 + calendar.tm_min);
+        schedule["registration_seconds"].set_number(now - start + 8);
+        write(config.triangular_battle_path, platform::Json::stringify(rules, 0));
+        server::ServerHost host;
+        require(host.start(config), "start a dedicated server with Triangular Battle enabled");
+        std::this_thread::sleep_for(150ms);
+        std::uint32_t manager = 0, unused = 0;
+        auto first = enter_world(port, "castlefounder", 1, manager, unused);
+        auto second = enter_world(port, "castlechallenger", 2, manager, unused);
+        auto third = enter_world(port, "castlepartner", 3, manager, unused);
+        for (auto* peer : {&first, &second, &third}) {
+            peer->talk(manager, 990350);
+            peer->send(Quest::frame_quest(Quest::make_key(64991, 1)),
+                       "register for Triangular Battle");
+            require(peer->response("Registered for Triangular Battle."),
+                    "manager accepts eligible entry");
+        }
+        std::array<int, 3> camps{};
+        std::size_t next = 0;
+        for (auto* peer : {&first, &second, &third}) {
+            int z = 0;
+            require(peer->receive(
+                        S2C::Teleport,
+                        [&](const auto& payload) {
+                            std::uint8_t map = 0, mode = 0;
+                            int x = 0, y = 0;
+                            if (!Teleport::parse_server(
+                                    payload.data(), payload.size(), map, x, y, z, mode) ||
+                                map != 0 || y != kCamp || x < kCamp || x > kCamp + 20) {
+                                return false;
+                            }
+                            camps[next++] = x;
+                            return true;
+                        },
+                        17s),
+                    "registered player is moved to their camp automatically");
+            peer->send(Teleport::frame_client_ack(1, z), "acknowledge battlefield transfer");
+        }
+        require(camps[0] != camps[1] && camps[1] != camps[2] && camps[0] != camps[2],
+                "each player received a different faction camp");
+        std::array<std::uint32_t, 3> altars{};
+        require(
+            first.receive(S2C::CreateNpc,
+                          [&](const auto& payload) {
+                              CreateNpcInfo info;
+                              if (Quest::parse_create_npc(payload.data(), payload.size(), info) &&
+                                  info.index >= 62111 && info.index <= 62113) {
+                                  altars[info.index - 62111] = info.id;
+                              }
+                              return altars[0] && altars[1] && altars[2];
+                          }),
+            "receive the three battlefield altars");
+        require(first.receive_battlefield_alias(), "publish an alias for an opposing fighter");
+        TriangularStatus status;
+        require(first.receive(S2C::TriangularBattle,
+                              [&](const auto& payload) {
+                                  return parse_triangular_status(
+                                             payload.data(), payload.size(), status) &&
+                                         status.team != 0 && status.seconds_left > 0;
+                              }),
+                "receive the live battlefield scoreboard");
+        const auto own = static_cast<std::size_t>(status.team - 1);
+        const auto rival = (own + 1) % altars.size();
+        first.talk(altars[rival], 990351);
+        first.send(Quest::frame_quest(Quest::make_key(64991, 4)), "take opposing essence");
+        require(first.response("Ancient Essence acquired."), "opposing altar releases the essence");
+        require(first.receive(S2C::TriangularBattle,
+                              [&](const auto& payload) {
+                                  return parse_triangular_status(
+                                             payload.data(), payload.size(), status) &&
+                                         status.carriers[rival].player_id != 0;
+                              }),
+                "publish the carrier marker");
+        first.talk(altars[own], 990351);
+        first.send(Quest::frame_quest(Quest::make_key(64991, 5)), "install at own altar");
+        require(first.response("Ancient Essence installed."), "own altar installs the objective");
+        require(first.receive(S2C::TriangularBattle,
+                              [&](const auto& payload) {
+                                  return parse_triangular_status(
+                                             payload.data(), payload.size(), status) &&
+                                         status.score[own] == 1;
+                              }),
+                "publish the installed objective on the scoreboard");
+        first.send(Chatting::frame_c2s("%Ready"), "send faction chat");
+        require(first.response("[Team] Ready"), "faction chat echoes to its own team");
+
+        first.send(Attack::frame_client(kCkPlayer, third.id()), "attack an opposing team member");
+        require(first.player_attack(third.id(), 3s, 100),
+                "the initial attack defeats the opponent");
+        third.teleport(camps[2], kCamp, 4100ms);
+        require(third.response("Respawn blessing is active for 4 seconds."),
+                "the blessing starts after a delayed teleport acknowledgment");
+        const auto read_blessing_stats = [&] {
+            constexpr std::array properties{PropertyType::Defense,
+                                            PropertyType::ResFire,
+                                            PropertyType::ResIce,
+                                            PropertyType::ResLitning,
+                                            PropertyType::ResCurse,
+                                            PropertyType::ResPalsy};
+            struct Snapshot {
+                int hp = 0;
+                int max_hp = 0;
+                std::array<int, properties.size()> defenses{};
+            } stats;
+            unsigned seen = 0;
+            require(
+                third.receive(
+                    S2C::UpdateProperty,
+                    [&](const auto& payload) {
+                        UpdatePropertyFields update;
+                        if (!Property::parse_update_any(payload.data(), payload.size(), update)) {
+                            return false;
+                        }
+                        const auto property = static_cast<PropertyType>(update.property);
+                        if (property == PropertyType::Hp) {
+                            stats.hp = update.vital_cur;
+                            stats.max_hp = update.vital_max;
+                            seen |= 1u;
+                        } else {
+                            const auto it =
+                                std::find(properties.begin(), properties.end(), property);
+                            if (it != properties.end()) {
+                                const auto i = static_cast<std::size_t>(it - properties.begin());
+                                stats.defenses[i] = update.word_value;
+                                seen |= 2u << i;
+                            }
+                        }
+                        return seen == ((2u << properties.size()) - 1u);
+                    },
+                    6s),
+                "publish maximum HP, defense, and all resistances");
+            return stats;
+        };
+        const auto blessed = read_blessing_stats();
+        require(blessed.hp == blessed.max_hp, "the revived player starts at boosted maximum HP");
+        first.send(Attack::frame_client(kCkPlayer, third.id()), "attack the blessed opponent");
+        third.send(Attack::frame_client(kCkPlayer, first.id()), "fight back while blessed");
+        require(first.player_attack(third.id(), 1s, 1) && third.player_attack(first.id(), 1s, 1),
+                "both players can deal damage during the blessing");
+        const auto expired = read_blessing_stats();
+        require(blessed.max_hp == expired.max_hp + 425 && expired.hp <= expired.max_hp &&
+                    blessed.defenses.front() == expired.defenses.front() + 160,
+                "maximum HP and defense return to their normal values when the blessing ends");
+        for (std::size_t i = 1; i < blessed.defenses.size(); ++i) {
+            require(blessed.defenses[i] == expired.defenses[i] + 125,
+                    "the configured resistance bonus expires");
+        }
+
+        second.send(Chatting::frame_c2s("/triangular leave"), "leave voluntarily");
+        second.teleport(kLeaderStartX, kOutside);
+        first.teleport(kOutside, kOutside);
+        third.teleport(kOutside, kPartnerStartY);
+        const auto week = server::honor_week_start(now);
+        const auto first_honor = store.load_honor(1, week);
+        const auto second_honor = store.load_honor(2, week);
+        const auto third_honor = store.load_honor(3, week);
+        require(first_honor && first_honor->honor_points == 950 && second_honor &&
+                    second_honor->honor_points == 0 && third_honor &&
+                    third_honor->honor_points == 300,
+                "match credits attending players, excludes the quitter and returns everyone");
+    }
+
     void exercise(const std::filesystem::path& root,
                   const std::string& dsn,
                   std::uint16_t port,
-                  bool pvp) {
+                  bool pvp,
+                  bool triangular) {
         using namespace protocol;
         using namespace server;
         for (const auto* child : {"maps", "monsters", "items", "npcs", "save"}) {
@@ -1101,6 +1320,10 @@ namespace {
         config.spawn_x = config.spawn_y = kOutside;
         config.spawn_z = 100;
         config.map_radius_cells = 0;
+        if (triangular) {
+            exercise_triangular(config, store, root, port);
+            return;
+        }
         if (pvp) {
             seed_leader(store, guilds, 4, "pvpwitness", "PvpWitness", "PvpWitnesses");
             exercise_pvp(config, store, port);
@@ -1195,7 +1418,8 @@ int main(int argc, char** argv) {
         exercise(root,
                  std::string(base) + " options='-csearch_path=" + schema + "'",
                  static_cast<std::uint16_t>(std::stoi(argv[1])),
-                 argc == 3 && std::string_view(argv[2]) == "pvp");
+                 argc == 3 && std::string_view(argv[2]) == "pvp",
+                 argc == 3 && std::string_view(argv[2]) == "triangular");
     } catch (const std::exception& error) {
         std::cerr << "FAIL " << error.what() << '\n';
         status = 1;

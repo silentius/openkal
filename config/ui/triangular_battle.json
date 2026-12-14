@@ -1,0 +1,21 @@
+{
+  "schema": "openkal.ui/v1",
+  "id": "triangular_battle",
+  "kind": "hud",
+  "window": { "w": 345, "h": 55, "draggable": false },
+  "chrome": { "kind": "pieces", "pieces": [] },
+  "widgets": [
+    { "type": "fill", "id": "background", "x": 0, "y": 0, "w": 345, "h": 55,
+      "color": "#131219", "alpha": 0.88 },
+    { "type": "text", "id": "human", "x": 12, "y": 6, "text": "Human ${triangular.human}",
+      "color": "#8DBAFF" },
+    { "type": "text", "id": "demon", "x": 95, "y": 6, "text": "Demon ${triangular.demon}",
+      "color": "#FFD77D" },
+    { "type": "text", "id": "doggebi", "x": 177, "y": 6, "text": "Doggebi ${triangular.doggebi}",
+      "color": "#FF8D82" },
+    { "type": "text", "id": "timer", "x": 274, "y": 6, "text": "${triangular.time}",
+      "color": "#F2E7CC" },
+    { "type": "text", "id": "controls", "x": 12, "y": 32, "text": "% Team chat   /triangular leave",
+      "color": "#C6C1D0", "pixel_size": 12 }
+  ]
+}

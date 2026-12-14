@@ -426,6 +426,9 @@ namespace openkal::server {
             /** Additional talent explosive power in both PvE and PvP. */
             int talent_explosive_damage_percent = 0;
 
+            /** Percentage-point bonus to the chance of triggering Explosive Blow. */
+            int explosive_chance_bonus = 0;
+
             /** Base Archer perfect-evasion chance in percent. */
             std::int32_t perfect_evasion_base = 0;
 

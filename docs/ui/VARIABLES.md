@@ -2151,6 +2151,12 @@ action `settings.misc.clock` edits that same preference in the settings draft;
 Save applies it and Cancel discards it. Quality presets preserve this preference.
 The default is enabled. Disabling the widget leaves synchronization running.
 
+`triangular_battle` displays the live scoreboard during arena admission and
+battle. `triangular.human`, `triangular.demon` and `triangular.doggebi`
+are the authoritative installed-essence counts. `triangular.time` is the
+remaining phase time in minutes and seconds. Use `%` for team chat and
+`/triangular leave` to leave before settlement.
+
 The optional server-owned `clock_events` list in `config/server_events.json` is
 empty initially. Each future notice has a unique `id` (up to 32 bytes), `name`
 (up to 48 bytes), `weekdays` (unique numbers 0=Sunday through 6=Saturday),

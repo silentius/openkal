@@ -1,0 +1,11 @@
+{
+  "id": 990334,
+  "caption": "Castle Lord Cenotaph",
+  "lines": ["The cenotaph records the castle's ruling guild."],
+  "links": [
+    { "type": "quest", "quest": [64990, 8], "text": "Read the ruling guild's name." },
+    { "type": "quest", "quest": [64990, 1], "text": "Declare an attack." },
+    { "type": "quest", "quest": [64990, 2], "text": "Enter Castle War." },
+    { "type": "close", "text": "Close." }
+  ]
+}

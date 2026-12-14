@@ -48,6 +48,7 @@
     "master_npc_index": 0,
     "camp_npc_index": 0,
     "manager_npc_index": 0,
+    "cenotaph_npc_indices": [],
     "attack_camp": [0, 0, 0, 0],
     "defense_camp": [0, 0, 0, 0],
     "east_gate": [0, 0, 0, 0],

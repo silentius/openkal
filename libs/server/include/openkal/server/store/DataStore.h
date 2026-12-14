@@ -18,6 +18,7 @@
 #include "openkal/server/Honor.h"
 #include "openkal/server/InventoryUnlock.h"
 #include "openkal/server/PayBuff.h"
+#include "openkal/server/TriangularBattle.h"
 #include "openkal/server/UserRoles.h"
 
 #include <array>
@@ -408,7 +409,7 @@ namespace openkal::server {
         std::string status = "Collection is unavailable. Please try again.";
     };
 
-    class IDataStore : public ICharacterRoster {
+    class IDataStore : public ICharacterRoster, public ITriangularBattleStore {
       public:
         /** Destroys the persistence implementation. */
         ~IDataStore() override = default;
@@ -432,6 +433,26 @@ namespace openkal::server {
          */
         virtual ICastleWarStore* castle_war_store() {
             return nullptr;
+        }
+
+        /** Loads the dedicated battlefield state.
+         * @param state Destination for the revisioned document.
+         * @return True when loaded from a supported store.
+         */
+        [[nodiscard]] bool load_triangular_battle(platform::Json&) override {
+            return false;
+        }
+
+        /** Commits the battlefield state and its Honor settlement together.
+         * @param expected_revision Revision the caller loaded.
+         * @param state Updated revisioned document.
+         * @param awards Replay-safe Honor grants.
+         * @return True on successful commit.
+         */
+        [[nodiscard]] bool commit_triangular_battle(std::uint64_t,
+                                                    const platform::Json&,
+                                                    const std::vector<HonorGrant>&) override {
+            return false;
         }
 
         /** Loads a character's Honor, weekly score, Reward Points and assigned rank.

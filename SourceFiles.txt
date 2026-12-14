@@ -501,7 +501,10 @@ config/dialogs/990330_castle_guard.json
 config/dialogs/990331_castle_master.json
 config/dialogs/990332_castle_camp.json
 config/dialogs/990333_castle_manager.json
+config/dialogs/990334_castle_cenotaph.json
 config/dialogs/990340_honor_merchant.json
+config/dialogs/990350_triangular_battle.json
+config/dialogs/990351_triangular_altar.json
 config/fishing.json
 config/items/archer/etc/1037_mask_for_archer.json
 config/items/collection/23012_low_class_essence_box.json
@@ -1506,6 +1509,7 @@ config/ui/trading_post.json
 config/ui/trading_post_option.json
 config/ui/trading_post_quantity.json
 config/ui/transform_window.json
+config/ui/triangular_battle.json
 config/ui_settings.example.json
 config/world_objects.json
 debian/changelog
@@ -1550,6 +1554,7 @@ docs/Pets.md
 docs/PolishingStone.md
 docs/PostgreSql.md
 docs/Pvp.md
+docs/PvpBattlefieldPlan.md
 docs/README.md
 docs/ReleaseNotes-0.1.0.md
 docs/ReleaseProcedure.md
@@ -1566,6 +1571,7 @@ docs/TalentTree.md
 docs/TcpSecurity.md
 docs/TestPlayers.md
 docs/TradingPost.md
+docs/TriangularBattle.md
 docs/WeaponEnchantment.md
 docs/architecture/ADR-0001-engine-backend.md
 docs/architecture/CONFIG_PACKAGE_VFS.md
@@ -1790,6 +1796,7 @@ libs/server/include/openkal/server/ShopCatalog.h
 libs/server/include/openkal/server/SkillBuff.h
 libs/server/include/openkal/server/SpeedMedicine.h
 libs/server/include/openkal/server/TestControl.h
+libs/server/include/openkal/server/TriangularBattle.h
 libs/server/include/openkal/server/UserRoles.h
 libs/server/include/openkal/server/WeaponEnchantment.h
 libs/server/include/openkal/server/chat/ChatCommandRegistry.h
@@ -1853,6 +1860,7 @@ libs/server/src/ShopCatalog.cpp
 libs/server/src/SkillBuff.cpp
 libs/server/src/SpeedMedicine.cpp
 libs/server/src/TestControl.cpp
+libs/server/src/TriangularBattle.cpp
 libs/server/src/UserRoles.cpp
 libs/server/src/WeaponEnchantment.cpp
 libs/server/src/chat/ChatCommandRegistry.cpp
@@ -1911,6 +1919,7 @@ server/MainSvrMain.cpp
 server/ServerStartupConfig.cpp
 server/ServerStartupConfig.h
 server/castle_war.example.json
+server/triangular_battle.example.json
 tests/AccountPasswordTest.cpp
 tests/AccountTextInputTest.cpp
 tests/ArcherSchedulerServer.cmake
@@ -2036,6 +2045,7 @@ tests/TradingPostServerTest.cpp
 tests/TradingPostTest.cpp
 tests/TradingPostUiTest.cpp
 tests/TransparentMeshTest.cpp
+tests/TriangularBattleTest.cpp
 tests/UiLayoutReloadTest.cpp
 tests/UserRolesTest.cpp
 tests/WeaponEnchantmentServerTest.cpp

@@ -138,6 +138,7 @@ namespace openkal::protocol {
         AssassinList,           // OpenKal Town Board snapshot.
         HonorStatus,            // OpenKal personal Honor and Reward Points.
         PvpTargetHealth,        // OpenKal selected PvP opponent's health.
+        TriangularBattle,       // OpenKal battlefield scoreboard and objective carriers.
         End,
     };
 

@@ -37,6 +37,8 @@ namespace openkal::server {
         std::string guild_rules_path;
         /** Optional private Castle War rules, resolved relative to server.json. */
         std::string castle_war_path;
+        /** Optional private battlefield rules, resolved relative to server.json. */
+        std::string triangular_battle_path;
         /** Inclusive Assassin-safe rectangles in server pixels. */
         std::vector<std::array<int, 5>> assassin_safe_areas;
         /** Server-owned user role policy, resolved relative to server.json. */

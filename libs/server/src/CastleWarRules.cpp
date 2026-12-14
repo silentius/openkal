@@ -155,6 +155,7 @@ namespace openkal::server {
                                "master_npc_index",
                                "camp_npc_index",
                                "manager_npc_index",
+                               "cenotaph_npc_indices",
                                "flags"},
                               "layout",
                               error)) {
@@ -194,6 +195,21 @@ namespace openkal::server {
                 } else if (rules.enabled) {
                     error = std::string("Missing Castle War NPC index: layout.") + key;
                     return false;
+                }
+            }
+            if (const auto* cenotaphs = layout.get("cenotaph_npc_indices")) {
+                if (!cenotaphs->is_array()) {
+                    error = "layout.cenotaph_npc_indices must be an array.";
+                    return false;
+                }
+                for (const auto& value : cenotaphs->array()) {
+                    int index = 0;
+                    if (!read_integer(value, 1, kMaximumCatalogIndex, index) ||
+                        !npc_indices.insert(index).second) {
+                        error = "Invalid or duplicate Castle War cenotaph NPC index.";
+                        return false;
+                    }
+                    rules.cenotaph_npc_indices.push_back(index);
                 }
             }
             if (const auto* bounds = layout.get("bounds")) {
